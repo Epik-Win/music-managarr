@@ -1,0 +1,155 @@
+# Taste: what each user loves, and what they get next
+
+`taste.py` reads each listener the way Plex (and Plexamp's mixes and radios)
+does: from their listening history, Plex's music metadata and Plex's sonic
+analysis. A cycle uses it to choose which new songs to download for a user; the
+daily pass uses it to fill that user's **Picked for You** playlist with songs
+already in the library that they haven't heard yet.
+
+## The profile
+
+Built for every user, for every song in the library, at the start of each
+of their cycles and by the daily pass. It reads:
+
+- their own view of the library: plays, skips and star ratings of every
+  song, and their ratings of albums and artists;
+- Plex's play history (only the server owner can read it, so it is read
+  through the admin's connection and filtered to the user's accounts);
+- their **tracked listens** (`listening.py`, below): how much of each song
+  they heard each time, and which they left in the first seconds;
+- the songs in **playlists they made themselves** (not MusicAI's own
+  playlists, AI playlists or smart playlists), and the songs they **asked
+  for** over Discord (their requests thread; `discord_requests.json` keeps
+  every song, a playlist or album request's songs one by one).
+
+**How much they like each song** (`liking`, −1 to 1):
+
+| Signal | Effect |
+|---|---|
+| The song's rating | Speaks loudest: 4★ or more is loved (at least 0.55), 3★ at least 0.3, 2★ −0.6 or less, 1★ −1, whatever else is known. |
+| Plays | Plex's history (last `TASTE_HISTORY_DAYS`); for what they like *now*, each play counts less the older it is (half after `TASTE_HALF_LIFE_DAYS`). A tracked play heard only in part counts half. |
+| Skips | Count against the song by how often it is skipped rather than played: Plex's skip count, or the tracked plays left in their first 30 seconds when there are more of those. |
+| How much of it they hear | A song they usually leave before the end (tracked listens) is liked up to 40 % less than one they hear through. |
+| On repeat | Played again within a day: +0.1 each time, up to +0.2. |
+| The album's and the artist's ratings | For an unrated song, their own rating of its album: 1★ −0.5, 2★ −0.25, 4★ +0.15, 5★ +0.25; of its artist half that. Plex's critic scores of albums and songs (the same for everyone) are never used. |
+| Their own playlists | A song they keep in one is loved (at least 0.5). |
+| Asked for | Loved (at least 0.5): they sought it out. Every song they asked for over Discord counts — songs, and each song of a playlist or album request — found by the file it was downloaded to, else by name. It holds while they haven't skipped the song more often than they played it. |
+
+A song scoring `0.5` or more is **loved**, `0.3` or more **liked** (heard
+through once, rated 3★, kept or asked for). A song is **heard** once they
+played, skipped or rated it or keep it in a playlist; a song nobody has heard
+says nothing about anyone's taste. A play Plex recorded for a song it has
+since re-added (moved, re-tagged) is matched to the song by artist and title,
+and so is a tracked listen.
+
+Two values are kept per song. For picking what comes next, recent plays
+count most. For whether a song deserves its place in the library, every play
+counts in full (a song finished months ago is no dislike): that one is
+stored in each user's `track_scores` (`liking`, `heard`, and `score`, the
+liking or 0), which the library review, album completion and the top
+artists read ([library.md](library.md)).
+
+### The listening tracker
+
+Plex keeps play counts, skip counts and a history of finished plays, but not
+how much of a song someone heard before moving on. `listening.py` (started
+with MusicAI, restarted if it stops) looks at Plex's sessions every
+`LISTEN_POLL_SECONDS` (5) through the server owner's connection, which sees
+every listener, and writes one row per play to `DATA_DIR/listening.db`: the
+listener's account, the song, the player and device, when (with the hour and
+weekday), how far into the song they got, how long they actually listened
+(seeking ahead and pauses don't count) and how it ended: **finished** (to the
+last tenth or the last 15 seconds), **skipped** (left in its first 30 seconds
+or 30 %) or **partial**. A song played again straight after is a second play;
+a play still going when MusicAI stops is not recorded.
+
+**How much they like each artist** comes from that artist's songs: the loved
+ones add, the disliked ones take off half as much. An artist with many loved
+songs and a few rated low is still a favourite. **Favourites** are ordered
+by that and by how much they were played lately. The first
+`TOP_ARTIST_LIMIT` (5) are the artists Lidarr follows for the user; the list
+is redone in each download cycle.
+
+**Seeds** are the loved songs, the ones loved lately first, at most two per
+artist (`TASTE_SEEDS`); liked songs fill the places the loved ones leave.
+A taste is **known** once `TASTE_MIN_LOVED` (10) songs are liked or loved, so
+a listener who rarely plays a song twice is read from what they hear
+through.
+
+From Plex's metadata of the favourite artists (the 40 most liked) come their
+**styles** and **moods** and Plex's **similar artists**. An artist that
+several favourites list is the next one to discover. Artists already loved,
+disliked, or heard without being liked are not.
+
+**Disliked artists** get no more downloads: one of their songs rated 1★ and
+none 3★ or more, or five of their songs here for a month and none played.
+
+The profile in short (favourites, styles, moods, artists to discover, seeds,
+the weight of each source) is written to `taste.json` in the user's data
+folder, and the cycle logs it.
+
+## What a cycle downloads
+
+Every candidate is scored against the profile, 0–1:
+
+- **evidence**: how strongly its source ties it to this user. A song
+  Last.fm or Deezer finds similar to loved seeds scores higher the more seeds
+  lead to it and the more they are loved. A top song of an artist Plex lists
+  with the favourites scores by how strongly they are listed (and its rank
+  among that artist's songs). A chart or playlist hit gets a small base
+  score: it is popular, but nothing ties it to this user.
+- **the artist**: how the user feels about it, or how close Plex puts it to
+  their favourites.
+
+`score = 0.55 × evidence + 0.45 × artist`, times the **source's weight**
+(below). Disliked artists and songs already in the library score 0. An
+artist with songs here the user has never heard scores less: those songs come
+first, in Picked for You. A candidate below `TASTE_MIN_FIT` is dropped. The
+best go first, at most `TASTE_PICKS_PER_ARTIST` per artist across the whole
+cycle. Past 60 % of "You Might Like", a source's songs wait behind the other
+sources' (as spares for songs that fail to download), so every source has
+picks to be judged by.
+
+| Stage | Without a known taste | With one (`TASTE_MIN_LOVED` songs liked) |
+|---|---|---|
+| Trending charts | `CHART_PICKS` taken in turn from every chart (each song once, two per artist), the artists they already like first | The `CHART_PICKS` that fit best; none if none fit |
+| Popular playlists | `CHART_PICKS` taken in turn from every playlist, the same way | The `CHART_PICKS` that fit best; none if none fit |
+| Songs for "You Might Like" | Last.fm songs similar to the last songs played | `TASTE_PICKS` songs: similar to the seeds, and top songs of Plex's similar artists, ranked together |
+| Album completion | The missing songs of albums they love | The same |
+
+## Learning from what was picked
+
+Every song a cycle picks on its own is written down with its source (`picks`
+table in the user's database). Once the user has had `14` days to hear one,
+it counts for its source:
+
+| The user | Counts |
+|---|---|
+| loves it | 1 |
+| played it | 0.6 |
+| never played it | 0.15 |
+| skips it or rated it low; it was deleted | 0 |
+
+A source's weight is `0.5 + (sum + 1) / (count + 2)`: 1.0 with nothing to
+judge, up to 1.5 for a source whose picks are loved, down to 0.5 for one
+whose picks go unheard or get deleted. The sources are similar songs, similar
+artists, trending, popular playlists and album completion.
+
+## Picked for You
+
+Once a day (`fix_metadata_daemon.py`), every user whose taste is known gets a
+**Picked for You** playlist on their own account: up to `FOR_YOU_SIZE` library
+songs they have never played, rated or skipped, that sound most like their
+loved songs. It uses Plex's sonic analysis: each seed's sonic neighbours
+(`/library/metadata/<id>/nearest`, up to `SONIC_MAX_DISTANCE`) count by how
+loved the seed is and how close they sound. At most three songs per artist;
+none by an artist the user rated low or keeps skipping. Artists disliked only
+because their songs were never played are in: this is where those songs get
+heard. The playlist is refilled in place (a pin keeps working) and removed for
+a user whose taste isn't known yet.
+
+New songs get Plex's sonic analysis during Plex's nightly maintenance, so a
+song downloaded today can be picked from tomorrow on.
+
+Sonic analysis needs Plex Pass and the library's "sonic analysis" setting.
+Without it, Picked for You stays empty and the downloads work as above.

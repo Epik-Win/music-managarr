@@ -1,0 +1,67 @@
+# MCP servers for the automatic ARL renewal (docs/downloads.md#renewed-by-the-local-ai).
+# Add these services to the compose project that runs LiteLLM, and put LiteLLM
+# on the deezer-mcp network too. None of them publishes a port.
+services:
+  # Headless browser with its own profile: no other logins live in it.
+  deezer-browser-mcp:
+    image: mcr.microsoft.com/playwright/mcp:v0.0.86
+    container_name: deezer-browser-mcp
+    restart: unless-stopped
+    command:
+      - --port
+      - "8931"
+      - --host
+      - 0.0.0.0
+      - --allowed-hosts
+      - deezer-browser-mcp:8931
+      - --user-data-dir
+      - /profile
+      - --shared-browser-context
+      - --image-responses
+      - omit
+      # Headless Chromium names itself HeadlessChrome, which sign-in pages refuse.
+      - --user-agent
+      - Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36
+    volumes:
+      - ./deezer-browser/profile:/profile     # owned by uid 1000, mode 700
+    mem_limit: 1536m
+    networks:
+      - deezer-mcp
+
+  # Keeps the browser and its page open between the gateway's one-call
+  # connections (keeper.mjs says why).
+  deezer-browser-keeper:
+    image: node:22-bookworm-slim
+    container_name: deezer-browser-keeper
+    restart: unless-stopped
+    user: "1000:1000"
+    volumes:
+      - ./keeper.mjs:/opt/keeper.mjs:ro
+    command: ["node", "/opt/keeper.mjs"]
+    mem_limit: 128m
+    depends_on:
+      - deezer-browser-mcp
+    networks:
+      - deezer-mcp
+
+  # The password vault, narrowed to the Deezer login.
+  deezer-passwords-mcp:
+    image: node:22-bookworm-slim
+    container_name: deezer-passwords-mcp
+    restart: unless-stopped
+    user: "1000:1000"
+    # NEXTCLOUD_URL, NEXTCLOUD_USER, NEXTCLOUD_APP_PASSWORD, MCP_TOKEN (32+
+    # random characters, also given to LiteLLM), PASSWORDS_ALLOW=deezer
+    env_file:
+      - ./deezer-passwords.env
+    volumes:
+      - ./deezer-passwords.mjs:/opt/wrapper/server.mjs:ro
+      - ./nc_passwords-mcp:/opt/nc-passwords-mcp:ro      # a built checkout (dist/ and node_modules/)
+    command: ["node", "/opt/wrapper/server.mjs"]
+    mem_limit: 256m
+    networks:
+      - deezer-mcp
+
+networks:
+  deezer-mcp:
+    name: deezer-mcp
