@@ -79,6 +79,7 @@ See [library.md](library.md).
 | `ONE_STAR_DELETE` / `ONE_STAR_POLL_SECONDS` | `false` / `60` | The admin's one-star deletion (default; `/one_star_delete` changes it at runtime) and how often it checks Plex. |
 | `DELETE_PLAYLIST_NAME` | `Delete` | The admin's Plex playlist whose songs are deleted once a day. |
 | `LYRICS_ENABLED` / `LYRICS_PER_PASS` / `LYRICS_RETRY_DAYS` | `true` / `1500` / `30` | Lyrics files from LRCLIB: on or off, songs looked up per day, days before a song LRCLIB lacked is asked again. See [fix-metadata.md](fix-metadata.md#lyrics-files). |
+| `LYRICS_SYNC_ENABLED` / `LYRICS_SYNC_PER_PASS` | `true` / `300` | Synced lyrics lined up with the singing (Whisper phrase timestamps): on or off, songs checked per day. |
 | `LIBRARY_STATE_DIR` | `$DATA_DIR/library` | Probation and soon-to-go links. |
 | `ALBUM_DIR` | `/music/albums` | The library. |
 | `PUID` / `PGID` | owner of `ALBUM_DIR` | Who owns the songs and folders MusicAI writes (it runs as root for the VPN; Lidarr, running as this user, must be able to rename and re-tag them). Checked every few minutes by the metadata daemon (`library_owner.py`). |

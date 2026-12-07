@@ -302,9 +302,31 @@ title and a length within 3 s. Audio files are never rewritten.
   `LYRICS_RETRY_DAYS`; an instrumental gets no file. What was asked is kept in
   `DATA_DIR/lyrics_lookups.json`.
 
+**Synced lyrics that line up** (`lyrics_sync.py`). LRCLIB often holds
+several records of a song whose timings differ (one starts its first line at
+2.7 s, another at 8.85 s), and names and length can't tell them apart. After
+the lookups, the daily pass checks up to `LYRICS_SYNC_PER_PASS` songs' `.lrc`
+files, the newest first, each once (again when the file changes). Whisper
+(`WHISPER_URL`, phrase timestamps only) transcribes three 28-second clips of
+the song; each sung phrase is matched to the lyric line near it with the most
+words in common, and a version's offset is the median of phrase start minus
+line time. The song's own file and every fitting LRCLIB record are measured:
+
+- the file lines up (within 1 s): nothing changes;
+- an LRCLIB record lines up: it is written instead;
+- the best is consistently early or late (at most 8 s): its times are shifted;
+- the words match but no timing agrees: the lyrics are kept as plain text
+  (`<song>.txt`), since wrong timing is worse than none;
+- Whisper can't make out the words (another language, unclear vocals) or
+  can't be reached: the file stays as it is.
+
+A version is only written when it matches at least a third of what is sung,
+so one holding half the song's lyrics isn't taken for lining up. What was
+checked is kept in `DATA_DIR/lyrics_sync.json`.
+
 MusicAI moves and deletes the lyrics files with their songs. A lyrics file
 put there by hand (from LRCGET, for one) is kept: a song that has one is not
-looked up.
+looked up (its timing is checked like any other).
 
 ## Settings
 
@@ -318,6 +340,7 @@ looked up.
 | `ACOUSTID_API_KEY`, `ACRCLOUD_ACCESS_KEY`, `ACRCLOUD_ACCESS_SECRET`, `ACRCLOUD_HOST`, `AUDD_API_TOKEN` | — | Fingerprinting services. |
 | `LYRICS_ID_ENABLED` | `true` | Identify by sung lyrics when fingerprinting finds nothing. |
 | `GENIUS_ACCESS_TOKEN` | — | Genius API client access token. |
+| `LYRICS_SYNC_ENABLED` / `LYRICS_SYNC_PER_PASS` | `true` / `300` | Line synced lyrics up with the singing ([Lyrics files](#lyrics-files)): on or off, songs checked per day. |
 | `LYRICS_ID_SEARCHES_PER_DAY` | `30` | SearXNG searches allowed per day. |
 | `WHISPER_URL`, `SEARXNG_URL` | — | Whisper (`/v1/audio/transcriptions`) and SearXNG; unset, containers named `litellm` (port 4000) and `searxng` (8080) are looked up on the Docker network. |
 | `WHISPER_MODEL` | `whisper-1` | Transcription model; a large Whisper (large-v3-turbo) hears singing over loud music that small ones miss. |

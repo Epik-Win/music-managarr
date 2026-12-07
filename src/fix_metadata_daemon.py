@@ -22,7 +22,8 @@ Once a day it:
 5. Deletes every song in the admin's "Delete" playlist (delete_playlist.py).
 6. Refills each user's "Picked for You" playlist: library songs they haven't
    heard that sound like the ones they love (taste.py).
-7. Writes lyrics files for songs that have none (lyrics_files.py).
+7. Writes lyrics files for songs that have none (lyrics_files.py) and lines
+   synced lyrics up with the singing (lyrics_sync.py).
 
 Before that work it notes every user's playlists, and on every poll it puts
 songs moved since back in their playlists (playlist_keeper.py).
@@ -293,7 +294,8 @@ def delete_playlist_if_due(admin_plex, plex_section: str, interval: int) -> None
 
 def lyrics_if_due(admin_plex, plex_section: str, interval: int) -> None:
     """Once per interval: lyrics files for songs that have none (lyrics_files.py),
-    then their albums refreshed in Plex so the new files show."""
+    synced lyrics lined up with the singing (lyrics_sync.py), then the albums of
+    songs whose lyrics changed refreshed in Plex so the new files show."""
     import lyrics_files
     if not lyrics_files.enabled():
         return
@@ -302,6 +304,9 @@ def lyrics_if_due(admin_plex, plex_section: str, interval: int) -> None:
         return
     try:
         lyrics_files.backfill()
+        import lyrics_sync
+        if lyrics_sync.enabled():
+            lyrics_sync.recheck()
     finally:
         write_last_run(LYRICS_KEY, now)
     try:

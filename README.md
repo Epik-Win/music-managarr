@@ -250,7 +250,7 @@ python3 album_artist_merger.py [--pass lidarr|songs|plex|…] [--artist NAME] [-
 | `discord_bot.py`, `link_extractor.py`, `admin_notify.py` | The bot; links → tracks; private notices for the admin. |
 | `fix_metadata_daemon.py`, `fix_metadata.py`, `metadata_repair.py`, `manual_fix.py` | Daily metadata work. |
 | `debug_issues.py` | Manual Fix songs reported to Debugarr; the fixes its local AI or the admin sends back, applied. |
-| `audio_id.py`, `lyrics_id.py`, `lyrics_files.py` | Fingerprinting (AcoustID, ACRCloud, audd, Shazam), identification by lyrics, lyrics files. |
+| `audio_id.py`, `lyrics_id.py`, `lyrics_files.py`, `lyrics_sync.py` | Fingerprinting (AcoustID, ACRCloud, audd, Shazam), identification by lyrics, lyrics files, synced lyrics lined up with the singing. |
 | `artwork.py`, `text_repair.py` | Cover art; mojibake. |
 | `lidarr_catalog.py`, `album_artist_merger.py`, `song_dedup.py`, `plex_refile.py` | Lidarr's catalogue; duplicate albums and songs; albums under the wrong artist. |
 | `delete_playlist.py`, `one_star_watcher.py` | The admin's Delete playlist; the admin's one-star deletions. |

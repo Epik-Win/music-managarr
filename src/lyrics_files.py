@@ -28,7 +28,7 @@ import re
 import time
 import unicodedata
 from difflib import SequenceMatcher
-from typing import Dict, Iterator, Optional
+from typing import Dict, Iterator, List, Optional
 
 import requests
 
@@ -205,6 +205,30 @@ def find(song: dict) -> Optional[dict]:
             fits.sort(key=lambda r: (not r.get("syncedLyrics"), abs(float(r.get("duration") or 0) - song["length"])))
             return fits[0]
     return None
+
+
+def synced_records(song: dict) -> List[dict]:
+    """Every LRCLIB record with synced lyrics that fits the song (its exact
+    match and the search results), for lyrics_sync to measure. Raises
+    requests.RequestException when LRCLIB can't be asked."""
+    found: Dict[object, dict] = {}
+    params = {"artist_name": song["artist"], "track_name": song["title"], "duration": round(song["length"])}
+    if song.get("album"):
+        params["album_name"] = song["album"]
+    resp = requests.get(f"{API}/get", params=params, headers=HEADERS, timeout=TIMEOUT)
+    if resp.status_code != 404:
+        resp.raise_for_status()
+        record = resp.json() or {}
+        if record.get("syncedLyrics"):
+            found[record.get("id")] = record
+    for name in dict.fromkeys(t for t in (song["title"], _bare_title(song["title"])) if t):
+        resp = requests.get(f"{API}/search", params={"artist_name": _main_artist(song["artist"]), "track_name": name},
+                            headers=HEADERS, timeout=TIMEOUT)
+        resp.raise_for_status()
+        for record in resp.json() or []:
+            if record.get("syncedLyrics") and _fits(song, record):
+                found.setdefault(record.get("id"), record)
+    return list(found.values())
 
 
 def write(path: str, record: dict) -> Optional[str]:
