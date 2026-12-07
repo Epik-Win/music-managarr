@@ -3274,7 +3274,10 @@ async def library_status(interaction: discord.Interaction):
         )
         return
     
-    new, songs, soon_to_go = count_user_tracks(plex_user)
+    # Discord drops a command not answered within three seconds: answer
+    # first, then count (a walk of the whole library) off the event loop.
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    new, songs, soon_to_go = await asyncio.to_thread(count_user_tracks, plex_user)
     recent_requests = get_recent_requests(plex_user, limit=3)
     
     # Get actual music directory for display (not DATA_DIR)
@@ -3288,18 +3291,9 @@ async def library_status(interaction: discord.Interaction):
     else:
         music_library_path = MUSIC_BASE_DIR
 
-    # Trigger a Plex library refresh so counts reflect the latest state
-    refresh_status = ""
-    try:
-        await refresh_plex_library(plex_user)
-        refresh_status = " *(library refreshed)*"
-        logger.info(f"🔄 Plex library refresh triggered for '{plex_user}' via /library_status")
-    except Exception as _re:
-        logger.debug(f"Could not refresh Plex library for '{plex_user}': {_re}")
-
     logger.info(f"📊 Library status retrieved for user '{plex_user}': {songs} songs, {new} new, {soon_to_go} soon to go")
-    
-    embed = discord.Embed(title=f"📊 {plex_user.capitalize()}'s Library Status{refresh_status}", color=discord.Color.blue())
+
+    embed = discord.Embed(title=f"📊 {plex_user.capitalize()}'s Library Status", color=discord.Color.blue())
     embed.add_field(name="🆕 On probation", value=str(new), inline=True)
     embed.add_field(name="⏳ Soon to go", value=str(soon_to_go), inline=True)
     embed.add_field(name="🎵 Total Tracks", value=str(songs), inline=False)
@@ -3309,7 +3303,9 @@ async def library_status(interaction: discord.Interaction):
         embed.add_field(name="📝 Recent Requests", value=requests_list, inline=False)
     
     embed.set_footer(text=f"Library Path: {music_library_path or 'Not Found'}")
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await interaction.followup.send(embed=embed, ephemeral=True)
+    # The counts are the files themselves; Plex catches up in the background.
+    asyncio.create_task(refresh_plex_library(plex_user))
 
 
 def _cleanup_summary(log_file: str) -> List[str]:
