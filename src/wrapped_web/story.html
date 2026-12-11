@@ -4,7 +4,7 @@
 {% macro ranking(entries) %}
 <ol class="ranking">
 {% for e in entries %}
-  <li class="rise" style="--i:{{ loop.index + 1 }}"><span class="rank">{{ loop.index }}</span>{{ art(e.picture, 180, 'thumb') }}
+  <li class="rise" style="--i:{{ loop.index + 1 }}"><span class="rank">{{ loop.index }}</span>{{ art(e.picture, 220, 'thumb') }}
     <span class="what"><b>{{ e.name }}</b>{% if e.artist %}<small>{{ e.artist }}</small>{% endif %}</span>
     <span class="count">{{ e.plays|number }}<small>{{ 'play' if e.plays == 1 else 'plays' }}</small></span></li>
 {% endfor %}
@@ -28,7 +28,7 @@
   <button class="sound" type="button" aria-pressed="false" aria-label="Mute" hidden>🔊</button>
 
   <section class="slide night cover" data-hold="0">
-    <div class="collage" aria-hidden="true">{% for path in s.covers %}{% set data = picture(path, 240) %}{% if data %}<img src="{{ data }}" alt="" draggable="false">{% endif %}{% endfor %}</div>
+    <div class="collage" aria-hidden="true">{% for path in s.covers %}{% set data = picture(path, 480) %}{% if data %}<img src="{{ data }}" alt="" draggable="false">{% endif %}{% endfor %}</div>
     <p class="kicker rise">{{ name }}</p>
     <h1 class="rise" style="--i:1">Your {{ s.year }} in music</h1>
     <div class="rise" style="--i:2"><button class="pill next" type="button">Press play ▶</button></div>
@@ -77,7 +77,7 @@
 
   {% set star = s.top_artists[0] %}
   <section class="slide pink portrait"{{ song('artist') }}>
-    <div class="hero">{{ art(star.picture, 700, 'face') }}</div>
+    <div class="hero">{{ art(star.picture, 1200, 'face') }}</div>
     <p class="kicker rise" style="--i:1">Your artist of the year</p>
     <h2 class="rise clip huge" style="--i:2">{{ star.name }}</h2>
     <p class="lead rise" style="--i:4"><b>{{ times(star.plays) }}</b> and {{ star.minutes|number }} minutes together{% if star.first != s['from'] %}, since {{ star.first|day }}{% endif %}.</p>
@@ -115,7 +115,7 @@
     <p class="kicker rise">Every month had a favourite</p>
     <ul class="chapters{{ ' many' if s.month_artists|count > 9 }}">
     {% for c in s.month_artists %}
-      <li class="rise" style="--i:{{ loop.index }}">{{ art(c.picture, 200, 'thumb') }}<small>{{ month_names[c.month - 1][:3] }}</small><b>{{ c.name }}</b></li>
+      <li class="rise" style="--i:{{ loop.index }}">{{ art(c.picture, 300, 'thumb') }}<small>{{ month_names[c.month - 1][:3] }}</small><b>{{ c.name }}</b></li>
     {% endfor %}
     </ul>
   </section>

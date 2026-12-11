@@ -143,7 +143,7 @@ def create_app() -> Flask:
     @app.get('/<key>/')
     def home(key):
         if is_theirs() and g.record.get('page'):
-            return send_file(wrapped.in_folder(g.record['page']), mimetype='text/html', max_age=0)
+            return wrapped.page_of(g.record)
         if 'pin' in session:                   # back from Plex by hand, rather than sent here by it
             return redirect(page('signed-in'))
         return door()

@@ -6,8 +6,8 @@ the yearly recaps of streaming services: total listening, favourite songs,
 artists and albums, the year month by month, the hours they listen at, what
 kind of listener that makes them, with clips of their own songs playing.
 
-In December the pages are drawn every day, until the year is over, so the one
-that stays covers the whole year. Every page has a key nobody can guess, and its
+In December everyone's year is read again every day, until it is over, so what
+stays covers the whole year. Every page has a key nobody can guess, and its
 link, the site's address followed by the key, is the only way to it:
 wrapped_site.py answers nothing to anything else, and asks whoever has the
 link to sign in with Plex. The Discord bot (check_wrapped) sends every listener
@@ -328,7 +328,7 @@ def picture_reader(server) -> Callable[[str, int], str]:
             try:
                 answer = server._session.get(
                     server.url('/photo/:/transcode'), timeout=20, headers=server._headers(),
-                    params={'url': path, 'width': size, 'height': size, 'minSize': 1, 'upscale': 1, 'quality': 80})
+                    params={'url': path, 'width': size, 'height': size, 'minSize': 1, 'upscale': 1, 'quality': 85})
                 answer.raise_for_status()
                 kind = answer.headers.get('Content-Type', '').split(';')[0]
                 if kind in ('image/jpeg', 'image/png', 'image/webp'):
@@ -339,7 +339,8 @@ def picture_reader(server) -> Callable[[str, int], str]:
     return picture
 
 
-def _day(value: date) -> str:
+def _day(value) -> str:
+    value = date.fromisoformat(value) if isinstance(value, str) else value
     return f'{value:%B} {value.day}'
 
 
@@ -373,6 +374,32 @@ def render(summary: dict, name: str, picture: Callable[[str, int], str] = lambda
         peak_month=max(range(12), key=lambda m: summary['months'][m]),
         peak_hour=max(range(24), key=lambda h: summary['hours'][h]),
         peak_weekday=['Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays', 'Sundays'][weekday]).strip()
+
+
+def keep(path: str, summary: dict, name: str, picture: Callable[[str, int], str], clips: Iterable[str]) -> None:
+    """Keep what a page tells, with the pictures it shows."""
+    pictures: Dict[str, Dict[str, str]] = defaultdict(dict)
+
+    def shown(source: str, size: int) -> str:
+        data = picture(source, size)
+        if data:
+            pictures[source][str(size)] = data
+        return data
+    render(summary, name, shown, clips)
+    _write(path, json.dumps({'summary': summary, 'name': name, 'clips': sorted(clips), 'pictures': pictures},
+                            default=lambda day: day.isoformat()))
+
+
+def page_of(record: dict) -> str:
+    """A listener's page, drawn from what was kept of their year, so that it
+    always goes with the site it is seen on."""
+    with open(in_folder(record['page']), encoding='utf-8') as fh:
+        kept = json.load(fh)
+
+    def picture(source: str, size: int = 0) -> str:
+        sizes = kept['pictures'].get(source, {})
+        return sizes.get(str(size)) or next(iter(sizes.values()), '')
+    return render(kept['summary'], kept['name'], picture, kept['clips'])
 
 
 # -- the songs it plays -------------------------------------------------------------
@@ -515,8 +542,8 @@ def refresh(year: int, listeners: Dict[str, str], admin: str, connect: Callable,
                 continue
             summary = summarise(plays, year, [(a, t) for a, t, _file in taste.requested_songs(user)])
             clips = _cut_clips(summary, {p.file: p.seconds for p in plays if p.file})
-            page = hashlib.sha256(f'{year}/{user}'.encode()).hexdigest()[:24] + '.html'
-            _write(in_folder(page), render(summary, listeners[user], picture, clips))
+            page = hashlib.sha256(f'{year}/{user}'.encode()).hexdigest()[:24] + '.json'
+            keep(in_folder(page), summary, listeners[user], picture, clips)
             _update(year, user, page=page, clips=clips, **fields)
             logger.info(f"🎁 {user}: {year} wrap-up drawn from {len(plays)} plays, with {len(clips)} song(s)")
     for user, record in load().get(str(year), {}).items():

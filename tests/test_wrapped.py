@@ -6,6 +6,7 @@ import re
 import subprocess
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
+from urllib.parse import urljoin
 
 import pytest
 import requests
@@ -279,6 +280,24 @@ def test_a_page_for_whoever_listened_enough(plex):
     assert not {'page', 'key'} & set(records['casey']) and records['casey']['plays'] == 3
 
 
+def test_a_page_always_goes_with_the_site_it_is_seen_on(plex, data, monkeypatch):
+    record = refresh(NOON)['robin']
+    web = data / 'web'
+    web.mkdir()
+    (web / 'story.html').write_text("A new look for {{ name }}: {{ s.top_songs[0].name }} since {{ s['from']|day }}")
+    monkeypatch.setattr(wrapped, 'WEB', str(web))
+    assert wrapped.page_of(record) == 'A new look for Robin: Paper Lanterns since January 1'
+
+
+def test_a_page_kept_is_the_page_drawn(plex, monkeypatch):
+    plex.plays['robin'] = [play(f'2031-01-{d:02d}T10:00:00', portrait='/face', cover='/cover') for d in range(1, 20)]
+    monkeypatch.setattr(wrapped, 'picture_reader', lambda server: lambda path, size=0: f'data:image/jpeg;base64,{path[1:]}{size}' if path else '')
+    page = wrapped.page_of(refresh(NOON)['robin'])
+    summary = wrapped.summarise(plex.plays['robin'], 2031)
+    assert page == wrapped.render(summary, 'Robin', lambda path, size=0: f'data:image/jpeg;base64,{path[1:]}{size}' if path else '')
+    assert 'data:image/jpeg;base64,face1200' in page
+
+
 def test_every_page_has_a_key_of_its_own_that_lasts(plex):
     plex.plays['casey'] = year_of_plays()
     records = refresh(NOON)
@@ -498,6 +517,21 @@ def test_the_pages_find_their_files_behind_the_link(visitor):
     for path in ('wrapped.json', 'site.json', 'story.html', 'door.html', '../wrapped.py', '%2e%2e/wrapped.py'):
         answer = go(visitor, path)
         assert answer.status_code == 404 and answer.data == b'', path
+
+
+@pytest.mark.parametrize('signed_in', [False, True])
+def test_everything_a_page_asks_for_is_there(visitor, plex_tv, data, signed_in):
+    wrapped._update(2031, 'robin', clips={'first': 'song.mp3'})
+    (data / 'wrapped' / 'song.mp3').write_bytes(b'0123456789')
+    if signed_in:
+        sign_in(visitor, plex_tv, ROBIN)
+    page = go(visitor).text
+    asked = [a for a in re.findall(r'(?:href|src)="([^"]+)"', page) if not a.startswith('data:')]
+    assert 'site.css' in asked and ('story.js' in asked) == signed_in
+    for address in asked:
+        assert visitor.get(urljoin(f'/{key()}/', address), base_url=SITE).status_code == 200, address
+    for address in re.findall(r'action="([^"]+)"', page):
+        assert visitor.post(urljoin(f'/{key()}/', address), base_url=SITE).status_code == 302, address
 
 
 def test_every_answer_is_private_and_locked_down(visitor):
