@@ -106,6 +106,7 @@ import album_match
 import arl_auto
 import request_history
 import users as _users
+import wrapped
 from paths import host_to_container as convert_host_path_to_container_path
 
 # Discord handle -> Plex username, admin first. Loaded from the Wizarr file.
@@ -886,6 +887,8 @@ async def on_ready():
         if not check_ai_playlist_posts.is_running():
             check_ai_playlist_posts.start()
             logger.info("Started check_arl_and_notifications background task")
+        if not check_wrapped.is_running():
+            check_wrapped.start()
     except Exception as _e:
         logger.warning(f"Could not start ARL check task: {_e}")
 
@@ -1612,12 +1615,7 @@ def _build_cycle_status_embed(view: Optional[dict] = None) -> discord.Embed:
     else:
         title, color = "🗓️ Download cycle", discord.Color.blurple()
 
-    description = (
-        "Each cycle brings every listener new songs: their requests, songs that fit "
-        "their taste, trending charts, their top artists, popular playlists and the "
-        "missing songs of albums they like. New picks start on probation; the ones "
-        "you enjoy stay for good.\n\n" + _deezer_line())
-    embed = discord.Embed(title=title, description=description, color=color)
+    embed = discord.Embed(title=title, description=_deezer_line(), color=color)
 
     ordered = sorted(users.items(), key=lambda item: (_USER_ORDER.index(item[1]['state']), item[0].lower()))
     for user, info in ordered[:20]:
@@ -1667,39 +1665,17 @@ def _build_cycle_status_embed(view: Optional[dict] = None) -> discord.Embed:
 
 
 def _build_playlist_guide_embed() -> discord.Embed:
-    """The pinned how-to for playlists, shown above the status message."""
-    import taste
-    trending = os.environ.get('TRENDING_PLAYLIST_NAME', 'Trending Now for You')
-    similar = os.environ.get('SIMILAR_PLAYLIST_NAME', 'You Might Like')
-    most = os.environ.get('AI_PLAYLIST_MAX_SONGS', '50')
-    usual = os.environ.get('AI_PLAYLIST_SONGS', '25')
-    embed = discord.Embed(
-        title="🎶 Making playlists",
-        description="Every playlist lands in Plex and Plexamp on your own account. Three ways to get one:",
-        color=discord.Color.blurple())
-    embed.add_field(name="🤖 /ai_playlist: describe it, the AI fills it", value=(
-        "Type `/ai_playlist` and describe what you want: *calm piano for studying*, "
-        f"*2000s hip hop road trip*, *Christmas*. Add `songs` for its length (3 to {most}, {usual} if you leave it out).\n"
-        "• **Here in this channel** it's for everyone: chosen from what all of you like, "
-        "saved on every account and posted here. Only you or the admin can delete it, "
-        "which takes it out of everyone's Plex too.\n"
-        "• **In your own request thread** it's yours alone, chosen from what you play and rate.\n"
-        "Only songs the library has; songs you rated 1★ are left out of your copy. "
-        "Ask again with the same words to make it fresh."), inline=False)
-    embed.add_field(name="🔗 Copy a playlist from a link", value=(
-        "Paste a **Spotify** or **YouTube** playlist link here or in your thread (or use `/request`). "
-        "Every song is downloaded and a Plex playlist with the same name and order is made on your "
-        "account. A playlist that is really one album just brings the album."), inline=False)
-    made = []
-    if taste.for_you_enabled():
-        made.append(f"• **{taste.for_you_playlist_name()}**: refreshed every day with songs you haven't "
-                    "heard yet that sound like the ones you love.")
-    made.append(f"• **{trending}** and **{similar}**: what each download cycle brought you.")
-    made.append("• **Soon to go**: songs first in line when space runs low. Rate one 4★ or more to keep it.")
-    embed.add_field(name="✨ Made for you automatically", value="\n".join(made), inline=False)
-    embed.add_field(name="🛠️ Wrong title, artist or cover?", value=(
-        "Add the song to your **Fix Metadata** playlist: it is identified, corrected and taken "
-        "off the playlist, usually within a day."), inline=False)
+    """The pinned how-to, in short, shown above the status message."""
+    lines = [
+        "🔗 **A song or a playlist:** paste its link here (Spotify, YouTube, TikTok, Instagram or Shazam).",
+        "🤖 **A playlist from a description:** type `/ai_playlist`. Here it's for everyone; "
+        "in your own thread it's just for you.",
+        "🛠️ **Wrong title, artist or cover?** Add the song to your **Fix Metadata** playlist.",
+    ]
+    note = os.environ.get('DISCORD_GUIDE_NOTE', '').strip()
+    if note:
+        lines.append(f"\n{note}")
+    embed = discord.Embed(title="🎶 Getting music", description="\n".join(lines), color=discord.Color.blurple())
     embed.set_footer(text=_GUIDE_FOOTER)
     return embed
 
@@ -3183,6 +3159,88 @@ async def check_ai_playlist_posts() -> None:
             except Exception as exc:
                 logger.debug(f"Could not delete the post of '{record['title']}': {exc}")
             logger.info(f"🗑️ Nobody has '{record['title']}' in Plex any more: its post is removed")
+
+
+# -- the year in music (wrapped.py) ------------------------------------------------
+
+@tasks.loop(minutes=30)
+async def check_wrapped() -> None:
+    """In December, draw every listener's year in music and send each theirs,
+    once, in their private thread."""
+    try:
+        await _send_wrap_ups(datetime.now())
+    except Exception as exc:
+        logger.warning(f"🎁 The year in music could not be sent: {exc}")
+
+
+@check_wrapped.before_loop
+async def _serve_wrap_ups() -> None:
+    """The pages are served from the first start on, all year: a link sent
+    last December still opens."""
+    await bot.wait_until_ready()
+    if wrapped.enabled() and wrapped.public_url():
+        try:
+            wrapped.serve()
+            logger.info(f"🎁 Wrap-up pages served on port {wrapped.port()}")
+        except OSError as exc:
+            logger.warning(f"🎁 Wrap-up pages can't be served on port {wrapped.port()}: {exc}")
+
+
+async def _send_wrap_ups(now: datetime) -> None:
+    year = wrapped.year_due(now) if wrapped.enabled() else None
+    plex_url = os.environ.get('PLEX_URL', '').strip()
+    channel = await _requests_channel() if year and plex_url else None
+    if channel is None:
+        return
+    members = {}
+    for handle, plex_user in DISCORD_TO_PLEX_MAPPING.items():
+        member = _member_for(channel.guild, handle)
+        if member is not None:
+            members.setdefault(plex_user, member)
+    admin = next(iter(DISCORD_TO_PLEX_MAPPING.values()), '')
+
+    def connect():
+        server = requester_server(plex_url, admin)
+        return server, find_music_section(server)
+
+    names = {user: member.display_name for user, member in members.items()}
+    records = await asyncio.to_thread(wrapped.refresh, year, names, admin, connect, now)
+    if not wrapped.may_send(now):
+        return
+    for user, record in records.items():
+        if record.get('key') and not record.get('sent'):
+            if not await _send_wrap_up(channel, members[user], user, record, year, now):
+                return
+
+
+async def _send_wrap_up(channel, member, user: str, record: Dict, year: int, now: datetime) -> bool:
+    """Send a listener their wrap-up: its link, or the page itself when pages
+    have no public address. False when the link doesn't work (yet)."""
+    link = wrapped.link(record)
+    if link and not await asyncio.to_thread(wrapped.reachable, link):
+        logger.warning("🎁 The wrap-ups wait: their page doesn't open at WRAPPED_PUBLIC_URL")
+        return False
+    thread = await _request_thread(channel, member)
+    if thread is None:
+        return True
+    embed = discord.Embed(
+        title=f"🎁 Your {year} in music",
+        description=(
+            f"**{record['minutes']:,} minutes**, **{record['songs']:,} songs**, "
+            f"**{record['artists']:,} artists**, and one favourite above them all. "
+            + ("Tap the button to look back." if link else "Open the page to look back.")),
+        url=link or None, color=discord.Color.purple())
+    embed.set_footer(text="It keeps counting until the new year.")
+    if link:
+        view = discord.ui.View(timeout=None)
+        view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label=f"Open my {year}", emoji="🎧", url=link))
+        extra = {'view': view}
+    else:
+        extra = {'file': discord.File(wrapped.page_file(record['key']), filename=f"{year}-in-music.html")}
+    sent = await thread.send(member.mention, embed=embed, **extra)
+    wrapped.mark_sent(year, user, sent.id, now)
+    logger.info(f"🎁 {user}'s {year} in music sent")
+    return True
 
 
 def _ai_playlist_for_everyone(interaction) -> bool:

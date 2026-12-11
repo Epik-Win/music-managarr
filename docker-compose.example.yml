@@ -100,6 +100,10 @@ services:
       - DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-}
       - DISCORD_MAIN_CHANNEL=${DISCORD_MAIN_CHANNEL:-}
       - DISCORD_ENABLED=${DISCORD_ENABLED:-true}
+      - DISCORD_GUIDE_NOTE=${DISCORD_GUIDE_NOTE:-}   # optional: a line at the end of the pinned guide
+      # December's wrap-ups, as links: a reverse proxy on this network forwards
+      # the address to port 8890. Left empty, they are sent as files.
+      - WRAPPED_PUBLIC_URL=${WRAPPED_PUBLIC_URL:-}
 
       # ARL refresh page (bound only while the Deezer login has expired)
       - PORT=8899

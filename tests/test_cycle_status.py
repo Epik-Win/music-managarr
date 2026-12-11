@@ -217,15 +217,19 @@ def test_recent_errors_get_their_own_field(data):
     assert 'Billboard chart' in field(discord_bot._build_cycle_status_embed(), '⚠️ Recent errors').value
 
 
-def test_the_playlist_guide_covers_every_way_to_get_a_playlist(data, monkeypatch):
-    monkeypatch.setenv('TRENDING_PLAYLIST_NAME', 'Hot Now')
+def test_the_guide_says_in_short_how_to_get_music(data, monkeypatch):
+    monkeypatch.delenv('DISCORD_GUIDE_NOTE', raising=False)
     guide = discord_bot._build_playlist_guide_embed()
     text = text_of(guide)
     assert guide.footer.text == 'Music AI | Playlist Guide'
-    for needle in ('/ai_playlist', 'Here in this channel', 'In your own request thread', 'same words',
-                   'Spotify', 'YouTube', 'same name and order', 'Picked for You', 'Hot Now',
-                   'Soon to go', 'Fix Metadata'):
+    for needle in ('paste its link', 'Spotify', 'YouTube', '/ai_playlist', 'your own thread', 'Fix Metadata'):
         assert needle in text, needle
+    assert len(text) < 500
+
+
+def test_the_guide_ends_with_the_configured_note(data, monkeypatch):
+    monkeypatch.setenv('DISCORD_GUIDE_NOTE', 'The full guide is in your direct messages.')
+    assert discord_bot._build_playlist_guide_embed().description.endswith('The full guide is in your direct messages.')
 
 
 # -- keeping the pair pinned at the bottom of the channel -------------------------

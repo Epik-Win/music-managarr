@@ -21,10 +21,9 @@ status. One channel (`DISCORD_MAIN_CHANNEL`) is all it needs.
 
 The channel keeps two bot messages pinned at its bottom:
 
-- **Making playlists**, a guide to `/ai_playlist` (for everyone in the
-  channel, personal in your thread), playlist links, the playlists made
-  automatically (Picked for You, the two cycle playlists, Soon to go) and
-  Fix Metadata. It uses the configured playlist names.
+- **Getting music**, the guide in three lines: links, `/ai_playlist` and Fix
+  Metadata. `DISCORD_GUIDE_NOTE` adds a line of your own at its end, such as
+  where the full guide is.
 - **The download-cycle status**, under it. It says whether Deezer is signed
   in; when its login has expired, that downloads are paused and who is
   signing in again (the local AI with `ARL_AUTO_LOGIN`, otherwise the admin),
@@ -234,6 +233,38 @@ only to the asker.
 | `AI_PLAYLIST_MAX_TOKENS` | `1000` | Longest answer asked for. |
 | `AI_PLAYLIST_THEME_SONGS` | `400` | Most songs a theme offers the AI. |
 
+## The year in music
+
+In December the bot sends every listener a wrap-up of their year
+(`wrapped.py`), once, in their own private thread: minutes and plays, their
+favourite artists, songs and albums, the year month by month, the hours they
+listen at, their longest streak, and what kind of listener that makes them.
+
+It is drawn from Plex's play history, which also holds what a phone played
+offline and synced later, and only from the listener's own plays. A song that
+has since been moved is found again by its names; a deleted one counts with
+its name. The page is redrawn every day until January 2, so the one that
+stays covers the whole year. Someone with fewer than `WRAPPED_MIN_PLAYS` plays
+gets none. Wrap-ups are sent between 10:00 and 21:00.
+
+A page is one file that runs no script and loads nothing. How it is sent:
+
+- **As a link**, with `WRAPPED_PUBLIC_URL` set: the pages are served on
+  `WRAPPED_PORT`, for a reverse proxy to forward that address to. Each has a
+  long random name, which is the only way to it; anything else is "Not found".
+  The bot opens a link itself before sending it, and waits while it doesn't
+  work.
+- **As a file** in the message, without one.
+
+| Variable | Default | Description |
+|---|---|---|
+| `WRAPPED_ENABLED` | `true` | `false` sends no wrap-ups. |
+| `WRAPPED_PUBLIC_URL` | — | Public address of the pages, e.g. `https://wrapped.example.com`. |
+| `WRAPPED_PORT` | `8890` | Port the pages are served on, inside the container. |
+| `WRAPPED_MIN_PLAYS` | `10` | Fewest plays in the year for a wrap-up. |
+
+Pages and what was sent are kept in `DATA_DIR/wrapped/`.
+
 ## Settings
 
 | Variable | Description |
@@ -243,6 +274,7 @@ only to the asker.
 | `DISCORD_ENABLED` | `true`/`false`. |
 | `DISCORD_TO_PLEX_MAPPING_ADMIN` | Which mapping entry is the admin (`discord_handle:plex_username`, or one name); the first entry otherwise. |
 | `ARL_PUBLIC_URL` | Address of the ARL refresh page, linked in the admin's alert. |
+| `DISCORD_GUIDE_NOTE` | A line added at the end of the pinned guide. |
 
 The bot keeps its state in `DATA_DIR`: `request_threads.json` (each user's
 thread), `discord_requests.json` (request history), `admin_notices.json` and `request_choices/` (open

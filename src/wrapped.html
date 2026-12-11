@@ -1,0 +1,292 @@
+{% macro art(path, size, class) %}
+{% set data = picture(path, size) %}
+{% if data %}<img class="{{ class }}" src="{{ data }}" alt="">{% else %}<span class="{{ class }} blank" aria-hidden="true">♪</span>{% endif %}
+{% endmacro %}
+{% macro plays(n) %}{{ n|number }} play{{ '' if n == 1 else 's' }}{% endmacro %}
+{% macro ranking(entries, size=160) %}
+<ol class="ranking">
+{% for e in entries %}
+  <li><span class="rank">{{ loop.index }}</span>{{ art(e.picture, size, 'thumb') }}
+    <span class="what"><b>{{ e.name }}</b>{% if e.artist %}<small>{{ e.artist }}</small>{% endif %}
+      <i class="track"><i style="width:{{ (100 * e.plays / entries[0].plays)|round(1) }}%"></i></i></span>
+    <span class="count">{{ e.plays|number }}<small>{{ 'play' if e.plays == 1 else 'plays' }}</small></span></li>
+{% endfor %}
+</ol>
+{% endmacro %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="generator" content="{{ mark }}">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#17122b">
+<meta name="color-scheme" content="dark">
+<title>{{ name }}'s {{ s.year }} in music</title>
+<style>
+  :root { --ink: #fff; --soft: rgba(255,255,255,.74); --faint: rgba(255,255,255,.14); }
+  * { box-sizing: border-box; margin: 0; }
+  html { scroll-snap-type: y proximity; -webkit-text-size-adjust: 100%; background: #17122b; }
+  body { font: 400 1.05rem/1.45 ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         color: var(--ink); overflow-wrap: anywhere; }
+  section { position: relative; min-height: 100vh; min-height: 100svh; scroll-snap-align: start; display: grid;
+            grid-template-columns: minmax(0, 1fr); align-content: center; overflow: hidden;
+            padding: max(2.5rem, env(safe-area-inset-top)) 1.5rem max(2.5rem, env(safe-area-inset-bottom));
+            background: radial-gradient(120% 80% at 80% 0%, var(--glow), transparent 65%), var(--ground); }
+  section > * { width: 100%; max-width: 30rem; margin-inline: auto; position: relative; }
+  .night { --ground: #17122b; --glow: #3f2c86; --accent: #bfaeff; }
+  .sea   { --ground: #062326; --glow: #0d6064; --accent: #74e4d3; }
+  .ember { --ground: #260d10; --glow: #862f26; --accent: #ffb37c; }
+  .moss  { --ground: #0f2110; --glow: #2f6228; --accent: #bde877; }
+  .rose  { --ground: #260b20; --glow: #7c2362; --accent: #ffa6d5; }
+  .sky   { --ground: #091a31; --glow: #1d5597; --accent: #95caff; }
+  .eyebrow { font-weight: 600; color: var(--accent); margin-bottom: .75rem; }
+  h1, h2 { font-weight: 800; letter-spacing: -.03em; line-height: 1.04; text-wrap: balance; }
+  h1 { font-size: clamp(2.7rem, 13vw, 4.4rem); }
+  h2 { font-size: clamp(2rem, 9.5vw, 3rem); margin-bottom: 1.4rem; }
+  h2 + p.lead, h2 + p { margin-top: -.5rem; }
+  .huge { font-size: clamp(3.6rem, 21vw, 7rem); font-weight: 800; letter-spacing: -.05em; line-height: .95; }
+  p { color: var(--soft); text-wrap: pretty; }
+  p b, li b { color: var(--ink); }
+  .lead { font-size: 1.2rem; margin-top: 1rem; }
+
+  .cover { align-content: end; padding-bottom: 5.5rem; }
+  .collage { position: absolute; inset: 0; max-width: none; display: grid; gap: 0; grid-template-columns: repeat(3, 1fr);
+             align-content: start; opacity: .62; }
+  .collage img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
+  .cover::after { content: ""; position: absolute; inset: 0; max-width: none; margin: 0;
+                  background: linear-gradient(to bottom, rgba(23,18,43,.25), #17122b 78%); }
+  .cover > .text { z-index: 1; }
+  .hint { position: absolute; z-index: 1; bottom: max(1.6rem, env(safe-area-inset-bottom)); left: 0; right: 0; text-align: center;
+          max-width: none; color: var(--soft); font-size: .95rem; }
+
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem 1rem; margin-top: 2.2rem; }
+  .stats div { border-top: 2px solid var(--accent); padding-top: .55rem; }
+  .stats b { display: block; font-size: 1.7rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
+  .stats span { color: var(--soft); font-size: .95rem; }
+
+  .portrait { display: block; width: min(64vw, 17rem); aspect-ratio: 1; object-fit: cover; border-radius: 50%; margin: 0 0 1.8rem; }
+  .square { border-radius: 1.2rem; }
+  .blank { display: grid; place-items: center; background: var(--faint); color: var(--soft); font-size: 1.4rem; }
+  .portrait.blank { font-size: 4rem; }
+
+  .ranking { list-style: none; padding: 0; display: grid; gap: 1.05rem; }
+  .ranking li { display: grid; grid-template-columns: 1.2rem 3.5rem minmax(0, 1fr) auto; gap: .8rem; align-items: center; }
+  .rank { font-weight: 800; font-size: 1.15rem; color: var(--accent); text-align: center; }
+  .thumb { width: 3.5rem; height: 3.5rem; border-radius: .6rem; object-fit: cover; }
+  .what { min-width: 0; }
+  .what b, .what small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .what b { font-weight: 700; }
+  small { color: var(--soft); font-size: .85rem; }
+  .track { display: block; height: 4px; border-radius: 2px; background: var(--faint); margin-top: .4rem; }
+  .track i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+  .count { text-align: right; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+  .count small { display: block; font-weight: 400; }
+
+  .bars { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; height: 12.5rem; align-items: end;
+          border-bottom: 1px solid var(--faint); margin-top: 2.6rem; }
+  .bars span { position: relative; height: 100%; display: flex; align-items: end; justify-content: center; }
+  .bars i { display: block; width: 100%; max-width: 24px; min-height: 2px; border-radius: 4px 4px 0 0; background: var(--accent); opacity: .38; }
+  .bars .peak i { opacity: 1; }
+  .bars em { position: absolute; left: 50%; transform: translateX(-50%); font-style: normal; font-weight: 700; font-size: .85rem;
+             white-space: nowrap; padding-bottom: .3rem; }
+  .bars .first em { left: 0; transform: none; } .bars .last em { left: auto; right: 0; transform: none; }
+  .axis { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; margin-top: .4rem; font-size: .8rem; color: var(--soft); text-align: center; }
+  .caption { font-size: .9rem; margin-top: .9rem; }
+
+  .chapters { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.1rem .9rem; }
+  .chapters .thumb { width: 100%; height: auto; aspect-ratio: 1; display: block; border-radius: .7rem; }
+  .chapters .thumb.blank { display: grid; }
+  .chapters small { color: var(--accent); font-weight: 600; display: block; margin-top: .45rem; }
+  .chapters b { display: block; font-size: .95rem; line-height: 1.2; font-weight: 700; }
+
+  .many { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem .7rem; }
+  .many b { font-size: .82rem; }
+
+  .moments { display: grid; gap: 1.5rem; }
+  .moments div { border-left: 3px solid var(--accent); padding-left: 1rem; }
+  .moments small { display: block; font-size: .95rem; }
+  .moments b { display: block; font-size: 1.3rem; font-weight: 800; letter-spacing: -.01em; line-height: 1.2; }
+
+  .shares { display: grid; gap: 1.1rem; }
+  .shares .row { display: flex; justify-content: space-between; gap: 1rem; font-weight: 700; }
+  .shares .track { height: 8px; border-radius: 0 4px 4px 0; background: none; }
+  .shares .track i { border-radius: 0 4px 4px 0; }
+
+  .icon { font-size: 5rem; line-height: 1; margin-bottom: 1.2rem; }
+  .poster { background: rgba(255,255,255,.08); border-radius: 1.6rem; padding: 1.6rem 1.4rem; }
+  .poster h2 { font-size: 1.7rem; margin-bottom: 1.1rem; }
+  .poster .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; }
+  .poster ol { padding: 0; list-style: none; display: grid; gap: .3rem; font-size: .95rem; line-height: 1.25; }
+  .poster small { color: var(--accent); font-weight: 600; display: block; margin-bottom: .4rem; }
+  .poster .stats { margin-top: 1.5rem; gap: 1rem; }
+  .poster .stats b { font-size: 1.3rem; }
+  .end { text-align: center; margin-top: 1.4rem; font-size: .9rem; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    @supports (animation-timeline: view()) {
+      section:not(.cover) > * { animation: rise linear both; animation-timeline: view(); animation-range: entry 35% entry 95%; }
+      @keyframes rise { from { opacity: 0; transform: translateY(2.2rem); } }
+    }
+  }
+</style>
+</head>
+<body>
+
+<section class="cover night">
+  <div class="collage" aria-hidden="true">
+  {% for path in s.covers %}{% set data = picture(path, 240) %}{% if data %}<img src="{{ data }}" alt="">{% endif %}{% endfor %}
+  </div>
+  <div class="text">
+    <p class="eyebrow">{{ name }}</p>
+    <h1>Your {{ s.year }} in music</h1>
+    <p class="lead">A year of pressing play, all in one place.</p>
+  </div>
+  <p class="hint" aria-hidden="true">Swipe up ↑</p>
+</section>
+
+<section class="sea">
+  <p class="eyebrow">This year you listened for</p>
+  <p class="huge" style="color:var(--ink)">{{ s.minutes|number }}</p>
+  <p class="lead"><b>minutes of music.</b> That is {{ s.minutes|duration }}, back to back.</p>
+  <div class="stats">
+    <div><b>{{ s.plays|number }}</b><span>plays</span></div>
+    <div><b>{{ s.songs|number }}</b><span>different songs</span></div>
+    <div><b>{{ s.artists|number }}</b><span>artists</span></div>
+    <div><b>{{ s.days|number }}</b><span>days with music</span></div>
+  </div>
+</section>
+
+{% set star = s.top_artists[0] %}
+<section class="rose">
+  <div>{{ art(star.picture, 520, 'portrait') }}</div>
+  <p class="eyebrow">Your artist of the year</p>
+  <h2>{{ star.name }}</h2>
+  <p class="lead"><b>{{ plays(star.plays) }}</b>, {{ star.minutes|number }} minutes together.
+    {% if star.first != s['from'] %}It started on {{ star.first|day }}.{% else %}From the very first day.{% endif %}</p>
+</section>
+
+{% if s.top_artists|count >= 3 %}
+<section class="night">
+  <p class="eyebrow">On heavy rotation</p>
+  <h2>Your top artists</h2>
+  {{ ranking(s.top_artists) }}
+</section>
+{% endif %}
+
+{% set song = s.top_songs[0] %}
+<section class="ember">
+  <div>{{ art(song.picture, 520, 'portrait square') }}</div>
+  <p class="eyebrow">Your song of the year</p>
+  <h2>{{ song.name }}</h2>
+  <p class="lead">{{ song.artist }}. You played it <b>{{ song.plays|number }} time{{ '' if song.plays == 1 else 's' }}</b>.</p>
+</section>
+
+{% if s.top_songs|count >= 3 %}
+<section class="sky">
+  <p class="eyebrow">The ones you came back to</p>
+  <h2>Your top songs</h2>
+  {{ ranking(s.top_songs) }}
+</section>
+{% endif %}
+
+{% if s.top_albums|count >= 3 %}
+<section class="moss">
+  <p class="eyebrow">Start to finish</p>
+  <h2>Your top albums</h2>
+  {{ ranking(s.top_albums) }}
+</section>
+{% endif %}
+
+{% if s.months|select|list|count >= 3 %}
+<section class="sea">
+  <p class="eyebrow">Minutes listened, by month</p>
+  <h2>{{ month_names[peak_month] }} was your loudest month</h2>
+  <div class="bars" role="img" aria-label="Minutes by month: {% for m in s.months %}{{ month_names[loop.index0] }} {{ m|number }}{{ ', ' if not loop.last }}{% endfor %}">
+  {% for m in s.months %}
+    {% set height = 100 * m / s.months[peak_month] %}
+    <span class="{{ 'peak' if loop.index0 == peak_month }} {{ 'first' if loop.index0 < 2 }} {{ 'last' if loop.index0 > 9 }}" title="{{ month_names[loop.index0] }}: {{ m|number }} minutes">
+      {% if loop.index0 == peak_month %}<em style="bottom:{{ height|round(1) }}%">{{ m|number }}</em>{% endif %}<i style="height:{{ height|round(1) }}%"></i></span>
+  {% endfor %}
+  </div>
+  <div class="axis" aria-hidden="true">{% for m in month_names %}<span>{{ m[0] }}</span>{% endfor %}</div>
+</section>
+{% endif %}
+
+{% if s.month_artists|count >= 3 %}
+<section class="night">
+  <p class="eyebrow">Your year in chapters</p>
+  <h2>Who ruled each month</h2>
+  <ul class="chapters{{ ' many' if s.month_artists|count > 9 }}">
+  {% for c in s.month_artists %}
+    <li>{{ art(c.picture, 220, 'thumb') }}<small>{{ month_names[c.month - 1] }}</small><b>{{ c.name }}</b></li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if s.plays >= 30 %}
+<section class="sky">
+  <p class="eyebrow">Plays, by hour of the day</p>
+  <h2>{{ peak_hour|hour }} is your hour</h2>
+  <p>And {{ peak_weekday }} are your biggest day.</p>
+  <div class="bars" role="img" aria-label="Plays by hour: {% for h in s.hours %}{{ loop.index0|hour }} {{ h }}{{ ', ' if not loop.last }}{% endfor %}">
+  {% for h in s.hours %}
+    {% set height = 100 * h / s.hours[peak_hour] %}
+    <span class="{{ 'peak' if loop.index0 == peak_hour }} {{ 'first' if loop.index0 < 3 }} {{ 'last' if loop.index0 > 20 }}" title="{{ loop.index0|hour }}: {{ plays(h) }}">
+      {% if loop.index0 == peak_hour %}<em style="bottom:{{ height|round(1) }}%">{{ plays(h) }}</em>{% endif %}<i style="height:{{ height|round(1) }}%"></i></span>
+  {% endfor %}
+  </div>
+  <div class="axis" aria-hidden="true" style="text-align:left"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span></div>
+</section>
+{% endif %}
+
+{% if s.genres|count >= 3 %}
+<section class="rose">
+  <p class="eyebrow">Share of your plays</p>
+  <h2>The sound of your year</h2>
+  <div class="shares">
+  {% for genre, share in s.genres %}
+    <div><div class="row"><span>{{ genre }}</span><span>{{ share|percent }}</span></div><i class="track"><i style="width:{{ (100 * share / s.genres[0][1])|round(1) }}%"></i></i></div>
+  {% endfor %}
+  </div>
+  {% if s.decade %}<p class="lead">Your decade: the <b>{{ s.decade.name }}</b>, with {{ s.decade.share|percent }} of your plays.</p>{% endif %}
+</section>
+{% endif %}
+
+<section class="ember">
+  <p class="eyebrow">For the record</p>
+  <h2>Moments of your year</h2>
+  <div class="moments">
+    <div><small>It began on {{ s.first_play.day|day }} with</small><b>{{ s.first_play.name }}</b><small>{{ s.first_play.artist }}</small></div>
+    {% if s.days > 1 %}<div><small>Your biggest day was {{ s.big_day.day|day }}</small><b>{{ s.big_day.minutes|duration }} of music</b><small>{{ plays(s.big_day.plays) }}</small></div>{% endif %}
+    {% if s.streak.days >= 3 %}<div><small>Your longest streak</small><b>{{ s.streak.days }} days in a row</b><small>{{ s.streak['from']|day }} to {{ s.streak.to|day }}</small></div>{% endif %}
+    {% if s.repeat.plays >= 3 %}<div><small>On repeat on {{ s.repeat.day|day }}</small><b>{{ s.repeat.name }}</b><small>{{ s.repeat.artist }}, {{ s.repeat.plays }} times in one day</small></div>{% endif %}
+    {% if s.asked and s.asked.best.plays >= 2 %}<div><small>You asked for it, and played it most</small><b>{{ s.asked.best.name }}</b><small>{{ s.asked.best.artist }}{% if s.asked.songs > 1 %}. All your requests together: {{ plays(s.asked.plays) }}{% endif %}</small></div>{% endif %}
+  </div>
+</section>
+
+<section class="moss">
+  <div class="icon" aria-hidden="true">{{ s.kind[0] }}</div>
+  <p class="eyebrow">This year you were</p>
+  <h2>{{ s.kind[1] }}</h2>
+  <p class="lead">{{ s.kind[2] }}</p>
+</section>
+
+<section class="night">
+  <div class="poster">
+    <h2>{{ name }}'s {{ s.year }} in music</h2>
+    <div class="pair">
+      <div><small>Top artists</small><ol>{% for e in s.top_artists %}<li><b>{{ loop.index }}.</b> {{ e.name }}</li>{% endfor %}</ol></div>
+      <div><small>Top songs</small><ol>{% for e in s.top_songs %}<li><b>{{ loop.index }}.</b> {{ e.name }}</li>{% endfor %}</ol></div>
+    </div>
+    <div class="stats">
+      <div><b>{{ s.minutes|number }}</b><span>minutes</span></div>
+      <div><b>{{ s.kind[0] }} {{ s.kind[1] }}</b><span>your kind of listening</span></div>
+    </div>
+  </div>
+  <p class="end">Plays from {{ s['from']|day }} to {{ s.to|day }}, {{ s.year }}</p>
+</section>
+
+</body>
+</html>
