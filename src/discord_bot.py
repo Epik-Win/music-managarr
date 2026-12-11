@@ -3194,8 +3194,8 @@ async def check_ai_playlist_posts() -> None:
 
 @tasks.loop(minutes=15)
 async def check_wrapped() -> None:
-    """In December, draw every listener's year in music and tell each of them
-    once, in their private thread, where to see theirs."""
+    """In December, draw every listener's year in music and send each of them
+    the link to theirs once, in their private thread."""
     try:
         await _send_wrap_ups(datetime.now())
     except Exception as exc:
@@ -3234,34 +3234,55 @@ async def _send_wrap_ups(now: datetime) -> None:
 
     names = {user: member.display_name for user, member in members.items()}
     records = await asyncio.to_thread(wrapped.refresh, year, names, admin, connect, now)
-    waiting = [user for user, record in records.items() if record.get('page') and not record.get('sent')]
-    if not waiting or not wrapped.may_send(now):
-        return
-    if not await asyncio.to_thread(wrapped_site.reachable):
-        logger.warning("🎁 The year in music waits: its site doesn't open at WRAPPED_PUBLIC_URL")
-        return
-    for user in waiting:
+    for user, record in records.items():
+        if not record.get('key'):
+            continue
         try:
-            await _send_wrap_up(channel, members[user], user, year, now)
+            if not record.get('sent') and wrapped.may_send(now):
+                await _send_wrap_up(channel, members[user], user, record, year, now)
+            elif record.get('sent') and record['sent'].get('key') != record['key']:
+                await _relink_wrap_up(user, record, year)
         except Exception as exc:
             logger.warning(f"🎁 {user}'s {year} in music could not be sent: {exc}")
 
 
-async def _send_wrap_up(channel, member, user: str, year: int, now: datetime) -> None:
-    """Tell a listener, in their private thread, that their year is ready."""
+def _wrap_up_message(link: str, year: int) -> Dict:
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label=f"See my {year}", emoji="🎧", url=link))
+    embed = discord.Embed(
+        title=f"🎁 Your {year} in music is here", url=link, color=discord.Color.purple(),
+        description="The songs you played most, the artists you kept coming back to, and the days you wouldn't stop.\n"
+                    "**Sign in with Plex and press play.** 🔊")
+    embed.set_footer(text="This link is yours alone.")
+    return {'embed': embed, 'view': view}
+
+
+async def _send_wrap_up(channel, member, user: str, record: Dict, year: int, now: datetime) -> None:
+    """Send a listener the link to their year, in their private thread."""
+    link = wrapped.link(record)
+    if not await asyncio.to_thread(wrapped_site.reachable, link):
+        logger.warning("🎁 The year in music waits: its links don't open at WRAPPED_PUBLIC_URL")
+        return
     thread = await _request_thread(channel, member)
     if thread is None:
         return
-    embed = discord.Embed(
-        title=f"🎁 Your {year} in music is here", url=wrapped.public_url(), color=discord.Color.purple(),
-        description="The songs you played most, the artists you kept coming back to, and the days you wouldn't stop.\n"
-                    "**Sign in with Plex and press play.** 🔊")
-    view = discord.ui.View(timeout=None)
-    view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label=f"See my {year}", emoji="🎧",
-                                    url=wrapped.public_url()))
-    sent = await thread.send(member.mention, embed=embed, view=view)
-    wrapped.mark_sent(year, user, {'thread': thread.id, 'message': sent.id, 'at': now.isoformat(timespec='seconds')})
+    sent = await thread.send(member.mention, **_wrap_up_message(link, year))
+    wrapped.mark_sent(year, user, {'thread': thread.id, 'message': sent.id, 'key': record['key'],
+                                   'at': now.isoformat(timespec='seconds')})
     logger.info(f"🎁 {user} was sent their {year} in music")
+
+
+async def _relink_wrap_up(user: str, record: Dict, year: int) -> None:
+    """Put a listener's new link in the message they were sent: an edit
+    notifies nobody. One its reader deleted stays deleted."""
+    sent = record['sent']
+    try:
+        thread = bot.get_channel(sent['thread']) or await bot.fetch_channel(sent['thread'])
+        message = await thread.fetch_message(sent['message'])
+        await message.edit(**_wrap_up_message(wrapped.link(record), year))
+    except discord.NotFound:
+        pass
+    wrapped.mark_sent(year, user, dict(sent, key=record['key']))
 
 
 def _ai_playlist_for_everyone(interaction) -> bool:

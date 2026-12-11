@@ -1,5 +1,5 @@
-"""The year in music: what a year of plays adds up to, the page, the site it is
-seen on after signing in with Plex, and when a listener is told."""
+"""The year in music: what a year of plays adds up to, the page, the secret link
+and the Plex sign-in that open it, and when a listener is sent theirs."""
 import asyncio
 import os
 import re
@@ -184,7 +184,7 @@ def test_the_page_tells_the_year():
 def test_the_page_loads_nothing_from_elsewhere_and_runs_no_script_of_its_own():
     page = wrapped.render(wrapped.summarise(year_of_plays(), 2031), 'Robin')
     assert 'http://' not in page and 'https://' not in page          # (the tab icon's namespace is escaped)
-    assert re.findall(r'<script[^>]*>', page) == ['<script src="/story.js" defer>'] and 'onclick' not in page
+    assert re.findall(r'<script[^>]*>', page) == ['<script src="story.js" defer>'] and 'onclick' not in page
 
 
 def test_only_songs_with_a_clip_are_played():
@@ -276,7 +276,22 @@ NOON = datetime(2031, 12, 10, 12)
 def test_a_page_for_whoever_listened_enough(plex):
     records = refresh(NOON)
     assert os.path.exists(wrapped.in_folder(records['robin']['page']))
-    assert 'page' not in records['casey'] and records['casey']['plays'] == 3
+    assert not {'page', 'key'} & set(records['casey']) and records['casey']['plays'] == 3
+
+
+def test_every_page_has_a_key_of_its_own_that_lasts(plex):
+    plex.plays['casey'] = year_of_plays()
+    records = refresh(NOON)
+    keys = [records[user]['key'] for user in ('robin', 'casey')]
+    assert len(set(keys)) == 2 and all(len(key) >= 40 for key in keys)
+    assert [r['key'] for r in refresh(NOON + timedelta(days=1)).values()] == keys
+
+
+def test_a_key_opens_one_record_and_anything_else_none(plex):
+    record = refresh(NOON)['robin']
+    assert wrapped.of_key(record['key']) == record
+    for wrong in ('', 'x', record['key'][:-1], record['key'] + 'x', record['key'].swapcase(), 'clé', record['page']):
+        assert wrapped.of_key(wrong) is None, wrong
 
 
 def test_a_page_is_redrawn_once_a_day(plex):
@@ -355,38 +370,75 @@ def plex_tv(monkeypatch):
 
 @pytest.fixture
 def visitor(plex, plex_tv, monkeypatch):
+    """Somebody holding Robin's link."""
     monkeypatch.setenv('WRAPPED_PUBLIC_URL', SITE)
     wrapped_site._sign_ins.clear()
+    plex.plays['casey'] = [play(f'2031-03-{d:02d}T10:00:00', artist='Mirror Oaks') for d in range(1, 20)]
     refresh(NOON)
     return wrapped_site.create_app().test_client()
 
 
-def go(visitor, path, method='get'):
-    return getattr(visitor, method)(path, base_url=SITE)
+def key(user='robin'):
+    return wrapped.load()['2031'][user]['key']
 
 
-def sign_in(visitor, plex_tv, account):
-    go(visitor, '/sign-in', 'post')
+def go(visitor, path='', method='get', user='robin'):
+    """A page behind a person's link."""
+    return getattr(visitor, method)(f'/{key(user)}/{path}', base_url=SITE)
+
+
+def sign_in(visitor, plex_tv, account, user='robin'):
+    go(visitor, 'sign-in', 'post', user)
     plex_tv.signs_in = account
-    return go(visitor, '/signed-in')
+    return go(visitor, 'signed-in', user=user)
 
 
-def test_a_stranger_finds_a_door_with_plex_s_name_on_it(visitor):
-    answer = go(visitor, '/')
-    assert answer.status_code == 200 and 'Sign in with Plex' in answer.text and 'Zulemo Vark' not in answer.text
-    assert wrapped.MARK in answer.text[:2000]
+@pytest.mark.parametrize('path', [
+    '/', '/index.html', '/robots.txt', '/favicon.ico', '/sign-in', '/signed-in', '/site.css', '/story.js', '/clip/first',
+    '/wrapped.json', '/site.json', '/' + 'x' * 43, '/' + 'x' * 43 + '/', '/' + 'x' * 43 + '/sign-in', '/' + 'x' * 43 + '/site.css',
+    '/../wrapped.py', '/%2e%2e/wrapped.py', '/cl%C3%A9/'])
+@pytest.mark.parametrize('method', ['get', 'post', 'head', 'options', 'delete'])
+def test_without_a_key_there_is_nothing_at_all(visitor, plex_tv, path, method):
+    answer = getattr(visitor, method)(path, base_url=SITE)
+    assert answer.status_code == 404 and answer.data == b'' and 'Set-Cookie' not in answer.headers
+    assert plex_tv.asked == []
 
 
-def test_signing_in_happens_on_plex_s_own_page(visitor):
-    answer = go(visitor, '/sign-in', 'post')
-    address = answer.headers['Location']
+def test_being_signed_in_is_no_way_around_the_key(visitor, plex_tv):
+    sign_in(visitor, plex_tv, ROBIN)
+    for path in ('/', '/clip/first', '/site.css', f'/{key()[:-1]}/'):
+        answer = visitor.get(path, base_url=SITE)
+        assert answer.status_code == 404 and answer.data == b'', path
+
+
+def test_a_link_opens_a_door_with_plex_s_name_on_it(visitor):
+    for answer in (go(visitor), visitor.get(f'/{key()}', base_url=SITE, follow_redirects=True)):
+        assert answer.status_code == 200 and 'Sign in with Plex' in answer.text and 'Zulemo Vark' not in answer.text
+        assert wrapped.MARK in answer.text[:2000]
+
+
+def test_signing_in_happens_on_plex_s_own_page_and_comes_back_to_the_link(visitor):
+    address = go(visitor, 'sign-in', 'post').headers['Location']
     assert address.startswith('https://app.plex.tv/auth#?') and 'code=the-code' in address
-    assert 'forwardUrl=https%3A%2F%2Fmusic.example.test%2Fsigned-in' in address
+    assert f'forwardUrl=https%3A%2F%2Fmusic.example.test%2F{key()}%2Fsigned-in' in address
 
 
 def test_a_listener_sees_their_own_year(visitor, plex_tv):
-    assert sign_in(visitor, plex_tv, ROBIN).headers['Location'] == '/'
-    assert 'Zulemo Vark' in go(visitor, '/').text
+    assert sign_in(visitor, plex_tv, ROBIN).headers['Location'] == f'/{key()}/'
+    assert 'Zulemo Vark' in go(visitor).text
+
+
+def test_someone_else_s_link_stays_closed(visitor, plex_tv):
+    answer = sign_in(visitor, plex_tv, ROBIN, user='casey')
+    assert answer.status_code == 403 and 'another Plex account' in answer.text
+    assert 'Mirror Oaks' not in go(visitor, user='casey').text
+    sign_in(visitor, plex_tv, ROBIN)
+    assert 'Zulemo Vark' in go(visitor).text and 'Mirror Oaks' not in go(visitor, user='casey').text
+
+
+def test_a_link_alone_shows_nothing_of_the_year(visitor):
+    assert go(visitor, 'clip/first').status_code == 404
+    assert 'Zulemo Vark' not in go(visitor).text
 
 
 def test_the_access_plex_grants_asks_one_thing_and_is_kept_nowhere(visitor, plex_tv, data):
@@ -397,75 +449,63 @@ def test_the_access_plex_grants_asks_one_thing_and_is_kept_nowhere(visitor, plex
     assert 'the-token' not in str(visitor.get_cookie('wrapped', domain='music.example.test'))
 
 
-def test_someone_who_does_not_listen_here_sees_nothing(visitor, plex_tv):
-    answer = sign_in(visitor, plex_tv, 999)
-    assert answer.status_code == 403 and "doesn&#39;t listen" in answer.text
-    assert 'Zulemo Vark' not in go(visitor, '/').text
-
-
-def test_a_listener_with_too_few_plays_is_told_so(visitor, plex_tv):
-    sign_in(visitor, plex_tv, CASEY)
-    answer = go(visitor, '/').text
-    assert 'enough music' in answer and 'Zulemo Vark' not in answer
-
-
 def test_coming_back_before_signing_in_waits(visitor, plex_tv):
-    go(visitor, '/sign-in', 'post')
-    answer = go(visitor, '/signed-in')
+    go(visitor, 'sign-in', 'post')
+    answer = go(visitor, 'signed-in')
     assert 'Waiting for Plex' in answer.text and 'http-equiv="refresh"' in answer.text
-    assert go(visitor, '/').headers['Location'] == '/signed-in'
-    go(visitor, '/sign-out', 'post')
-    assert 'Sign in with Plex' in go(visitor, '/').text
+    assert go(visitor).headers['Location'] == f'/{key()}/signed-in'
+    go(visitor, 'sign-out', 'post')
+    assert 'Sign in with Plex' in go(visitor).text
 
 
 def test_nobody_gets_in_without_plex(visitor):
-    assert go(visitor, '/signed-in').headers['Location'] == '/'
+    assert go(visitor, 'signed-in').headers['Location'] == f'/{key()}/'
     visitor.set_cookie('wrapped', 'eyJhY2NvdW50IjoxMTF9.forged.cookie', domain='music.example.test')
-    assert 'Sign in with Plex' in go(visitor, '/').text
+    assert 'Sign in with Plex' in go(visitor).text
 
 
 def test_signing_out(visitor, plex_tv):
     sign_in(visitor, plex_tv, ROBIN)
-    go(visitor, '/sign-out', 'post')
-    assert 'Zulemo Vark' not in go(visitor, '/').text
+    go(visitor, 'sign-out', 'post')
+    assert 'Zulemo Vark' not in go(visitor).text
 
 
 def test_plex_being_away_is_said_plainly(visitor, plex_tv):
     plex_tv.away = True
-    answer = go(visitor, '/sign-in', 'post')
+    answer = go(visitor, 'sign-in', 'post')
     assert answer.status_code == 502 and "Plex isn&#39;t answering" in answer.text
 
 
 def test_plex_is_not_flooded_with_sign_ins(visitor, plex_tv):
     for _ in range(wrapped_site.SIGN_INS_PER_MINUTE):
-        assert go(visitor, '/sign-in', 'post').status_code == 302
+        assert go(visitor, 'sign-in', 'post').status_code == 302
     asked = len(plex_tv.asked)
-    assert go(visitor, '/sign-in', 'post').status_code == 429 and len(plex_tv.asked) == asked
+    assert go(visitor, 'sign-in', 'post').status_code == 429 and len(plex_tv.asked) == asked
 
 
 def test_a_song_is_heard_only_by_whose_year_it_is(visitor, plex_tv, data):
     (data / 'wrapped' / 'song.mp3').write_bytes(b'0123456789')
     wrapped._update(2031, 'robin', clips={'first': 'song.mp3', 'artist': 'gone.mp3'})
-    assert go(visitor, '/clip/first').status_code == 404
     sign_in(visitor, plex_tv, ROBIN)
-    part = visitor.get('/clip/first', base_url=SITE, headers={'Range': 'bytes=2-4'})
+    part = visitor.get(f'/{key()}/clip/first', base_url=SITE, headers={'Range': 'bytes=2-4'})
     assert part.status_code == 206 and part.data == b'234'
     for slot in ('artist', 'second', '..%2Fwrapped.json'):
-        assert go(visitor, f'/clip/{slot}').status_code == 404
+        assert go(visitor, f'clip/{slot}').status_code == 404
 
 
-def test_only_the_site_s_own_files_are_served(visitor):
-    assert go(visitor, '/site.css').status_code == 200 and go(visitor, '/story.js').status_code == 200
-    for path in ('/wrapped.json', '/site.json', '/story.html', '/door.html', '/../wrapped.py', '/%2e%2e/wrapped.py'):
-        assert go(visitor, path).status_code == 404, path
+def test_the_pages_find_their_files_behind_the_link(visitor):
+    assert go(visitor, 'site.css').status_code == 200 and go(visitor, 'story.js').status_code == 200
+    for path in ('wrapped.json', 'site.json', 'story.html', 'door.html', '../wrapped.py', '%2e%2e/wrapped.py'):
+        answer = go(visitor, path)
+        assert answer.status_code == 404 and answer.data == b'', path
 
 
 def test_every_answer_is_private_and_locked_down(visitor):
-    for path in ('/', '/site.css', '/nothing'):
+    for path in ('', 'site.css', 'nothing'):
         headers = go(visitor, path).headers
         assert "default-src 'none'" in headers['Content-Security-Policy'] and headers['Cache-Control'] == 'private, no-cache'
-        assert headers['X-Robots-Tag'] == 'noindex, nofollow'
-    go(visitor, '/sign-in', 'post')
+        assert headers['X-Robots-Tag'] == 'noindex, nofollow' and headers['Referrer-Policy'] == 'no-referrer'
+    go(visitor, 'sign-in', 'post')
     cookie = visitor.get_cookie('wrapped', domain='music.example.test')
     assert cookie.secure and cookie.http_only and cookie.same_site == 'Lax'
 
@@ -476,30 +516,45 @@ def test_the_site_s_secret_is_made_once_and_is_private(data):
     assert os.stat(wrapped.in_folder('site.json')).st_mode & 0o077 == 0
 
 
-def test_the_site_is_tried_before_anyone_is_sent_to_it(monkeypatch):
+def test_a_link_is_tried_before_anyone_is_sent_it(plex, monkeypatch):
+    refresh(NOON)
     server = wrapped_site.serve('127.0.0.1', 0)
     try:
         monkeypatch.setenv('WRAPPED_PUBLIC_URL', f'http://127.0.0.1:{server.server_port}')
-        assert wrapped_site.reachable()
+        assert wrapped_site.reachable(wrapped.link({'key': key()}))
+        assert not wrapped_site.reachable(wrapped.link({'key': 'x' * 43}))
     finally:
         server.shutdown()
-    monkeypatch.setenv('WRAPPED_PUBLIC_URL', f'http://127.0.0.1:{server.server_port}/elsewhere')
-    server.server_close()
-    assert not wrapped_site.reachable()
+        server.server_close()
+    assert not wrapped_site.reachable(wrapped.link({'key': key()}))
 
 
-# -- telling people ---------------------------------------------------------------------------
+# -- sending the links ---------------------------------------------------------------------------
 
 @pytest.fixture
-def discord_side(plex, monkeypatch):
+def edits():
+    return []
+
+
+@pytest.fixture
+def discord_side(plex, edits, monkeypatch):
     sent = []
+
+    class Message:
+        id = 101
+
+        async def edit(self, **kwargs):
+            edits.append(kwargs)
 
     class Thread:
         id = 55
 
         async def send(self, content=None, **kwargs):
             sent.append((content, kwargs))
-            return SimpleNamespace(id=101)
+            return Message()
+
+        async def fetch_message(self, _message_id):
+            return Message()
 
     async def channel():
         return SimpleNamespace(guild=None)
@@ -510,7 +565,8 @@ def discord_side(plex, monkeypatch):
                'casey.disc': SimpleNamespace(mention='<@2>', display_name='Casey')}
     monkeypatch.setenv('PLEX_URL', 'http://plex.example.test')
     monkeypatch.setenv('WRAPPED_PUBLIC_URL', SITE)
-    monkeypatch.setattr(wrapped_site, 'reachable', lambda: True)
+    monkeypatch.setattr(wrapped_site, 'reachable', lambda link: True)
+    monkeypatch.setattr(discord_bot.bot, 'get_channel', lambda channel_id: Thread())
     monkeypatch.setattr(discord_bot, 'DISCORD_TO_PLEX_MAPPING', {'robin.disc': 'robin', 'casey.disc': 'casey'})
     monkeypatch.setattr(discord_bot, '_requests_channel', channel)
     monkeypatch.setattr(discord_bot, '_request_thread', thread)
@@ -524,20 +580,35 @@ def tick(now=NOON):
     asyncio.run(discord_bot._send_wrap_ups(now))
 
 
-def test_everyone_with_a_year_is_told_once(discord_side):
+def test_everyone_with_a_year_is_sent_it_once(discord_side):
     tick()
     tick(NOON + timedelta(minutes=30))
     tick(NOON + timedelta(days=2))
     assert [content for content, _ in discord_side] == ['<@1>']
     kwargs = discord_side[0][1]
-    assert '2031' in kwargs['embed'].title and kwargs['view'].children[0].url == SITE
+    assert '2031' in kwargs['embed'].title and kwargs['view'].children[0].url == f'{SITE}/{key()}/'
 
 
-def test_nobody_is_sent_to_a_site_that_does_not_open(discord_side, monkeypatch):
-    monkeypatch.setattr(wrapped_site, 'reachable', lambda: False)
+def test_everyone_is_sent_their_own_link(discord_side, plex):
+    plex.plays['casey'] = year_of_plays()
+    tick()
+    assert [(content, kwargs['view'].children[0].url) for content, kwargs in discord_side] == [
+        ('<@1>', f"{SITE}/{key('robin')}/"), ('<@2>', f"{SITE}/{key('casey')}/")]
+
+
+def test_a_new_key_replaces_the_link_in_the_message_already_sent(discord_side, edits):
+    tick()
+    wrapped._update(2031, 'robin', key='n' * 43)
+    tick(NOON + timedelta(minutes=15))
+    tick(NOON + timedelta(minutes=30))
+    assert len(discord_side) == 1 and [e['view'].children[0].url for e in edits] == [f"{SITE}/{'n' * 43}/"]
+
+
+def test_nobody_is_sent_a_link_that_does_not_open(discord_side, monkeypatch):
+    monkeypatch.setattr(wrapped_site, 'reachable', lambda link: False)
     tick()
     assert discord_side == []
-    monkeypatch.setattr(wrapped_site, 'reachable', lambda: True)
+    monkeypatch.setattr(wrapped_site, 'reachable', lambda link: True)
     tick(NOON + timedelta(minutes=30))
     assert len(discord_side) == 1
 

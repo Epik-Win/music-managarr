@@ -7,16 +7,20 @@ artists and albums, the year month by month, the hours they listen at, what
 kind of listener that makes them, with clips of their own songs playing.
 
 In December the pages are drawn every day, until the year is over, so the one
-that stays covers the whole year. wrapped_site.py is the website they are seen
-on, after signing in with Plex; the Discord bot (check_wrapped) tells every
-listener once, in their private thread, that theirs is ready.
+that stays covers the whole year. Every page has a key nobody can guess, and its
+link, the site's address followed by the key, is the only way to it:
+wrapped_site.py answers nothing to anything else, and asks whoever has the
+link to sign in with Plex. The Discord bot (check_wrapped) sends every listener
+their link once, in their private thread.
 """
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
+import secrets
 import subprocess
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -427,7 +431,7 @@ def _state_file() -> str:
 
 def load() -> Dict[str, Dict[str, dict]]:
     """{year: {Plex user: their record: their plex.tv account, when the page
-    was last drawn, its file and its songs', and whether they were told}}"""
+    was last drawn, its key, its file and its songs', and whether they were told}}"""
     try:
         with open(_state_file(), encoding='utf-8') as fh:
             return json.load(fh)
@@ -454,13 +458,19 @@ def in_folder(name: str) -> str:
     return os.path.join(folder(), os.path.basename(name))
 
 
-def of_account(account: int) -> Optional[dict]:
-    """The newest record of a plex.tv account, None for one that isn't a listener's."""
-    for _year, records in sorted(load().items(), reverse=True):
+def of_key(key: str) -> Optional[dict]:
+    """The record a key opens, None when it opens nothing."""
+    found = None
+    for records in load().values():
         for record in records.values():
-            if record.get('account') == account:
-                return record
-    return None
+            if record.get('key') and hmac.compare_digest(record['key'].encode(), key.encode()):
+                found = record
+    return found
+
+
+def link(record: dict) -> str:
+    """The only way to a listener's page."""
+    return f"{public_url()}/{record['key']}/"
 
 
 def mark_sent(year: int, user: str, sent: dict) -> None:
@@ -484,7 +494,7 @@ def refresh(year: int, listeners: Dict[str, str], admin: str, connect: Callable,
     """Draw the year's pages that are missing or a day old, for `listeners`
     ({Plex user: the name on their page}). `connect()` gives the admin's Plex
     connection and the music section. Returns every listener's record; one
-    without a page played too little for a wrap-up."""
+    without a page and its key played too little for a wrap-up."""
     def due(user: str) -> bool:
         checked = records.get(user, {}).get('checked')
         return not checked or now - datetime.fromisoformat(checked) >= timedelta(hours=REDRAW_HOURS)
@@ -509,5 +519,8 @@ def refresh(year: int, listeners: Dict[str, str], admin: str, connect: Callable,
             _write(in_folder(page), render(summary, listeners[user], picture, clips))
             _update(year, user, page=page, clips=clips, **fields)
             logger.info(f"🎁 {user}: {year} wrap-up drawn from {len(plays)} plays, with {len(clips)} song(s)")
+    for user, record in load().get(str(year), {}).items():
+        if record.get('page') and not record.get('key'):
+            _update(year, user, key=secrets.token_urlsafe(32))
     records = load().get(str(year), {})
     return {user: records[user] for user in listeners if user in records}

@@ -1,10 +1,14 @@
-"""The website of the year in music (wrapped.py): sign in with Plex, see yours.
+"""The website of the year in music (wrapped.py): open your link, sign in with Plex.
+
+Every listener's link holds a key nobody can guess, and every address of the
+site starts with one. To anything else, the site's own front page included, the
+answer is an empty "not found". A link opens one listener's year, and only to
+that listener: the Plex account that signs in must be theirs.
 
 Signing in is Plex's own: the visitor is sent to plex.tv, comes back, and Plex
 says whose account it is. MusicAI never sees a password, and keeps nothing of
 the sign-in but the account's number: the access Plex grants is used for that
-one question and thrown away. Only people who listen on this server have a
-wrap-up, and everyone sees only their own.
+one question and thrown away.
 
 Served on WRAPPED_PORT for a reverse proxy at WRAPPED_PUBLIC_URL.
 """
@@ -21,7 +25,7 @@ from typing import Optional
 from urllib.parse import urlencode
 
 import requests
-from flask import Flask, abort, redirect, render_template, request, send_file, session
+from flask import Flask, abort, g, redirect, render_template, request, send_file, session
 from werkzeug.serving import WSGIRequestHandler, make_server
 
 import wrapped
@@ -108,27 +112,44 @@ def create_app() -> Flask:
     def door(problem: str = '', waiting: bool = False, status: int = 200):
         return render_template('door.html', problem=problem, waiting=waiting, mark=wrapped.MARK), status
 
+    @app.before_request
+    def locked():
+        """Whatever is asked for, nothing is answered without a listener's key."""
+        g.record = wrapped.of_key((request.view_args or {}).get('key', ''))
+        if g.record is None:
+            abort(404)
+
     @app.after_request
     def protect(response):
         for name, value in _HEADERS.items():
             response.headers[name] = value
         return response
 
-    @app.get('/')
-    def home():
-        if 'account' not in session:
-            # Back from Plex by hand, rather than sent here by it.
-            return redirect('/signed-in') if 'pin' in session else door()
-        record = wrapped.of_account(session['account'])
-        if record is None:
-            session.clear()
-            return door("That Plex account doesn't listen to music on this server.", status=403)
-        if not record.get('page'):
-            return door("There isn't enough music in your year yet. Keep listening, and come back.")
-        return send_file(wrapped.in_folder(record['page']), mimetype='text/html', max_age=0)
+    @app.errorhandler(404)
+    def nothing(_error):
+        return '', 404
 
-    @app.post('/sign-in')
-    def sign_in():
+    def page(*parts) -> str:
+        return '/' + '/'.join((g.record['key'], *parts))
+
+    def is_theirs() -> bool:
+        """Whether the Plex account signed in is the one this link is for."""
+        return session.get('account') is not None and session['account'] == g.record.get('account')
+
+    @app.get('/<key>')
+    def without_slash(key):
+        return redirect(page(''))
+
+    @app.get('/<key>/')
+    def home(key):
+        if is_theirs() and g.record.get('page'):
+            return send_file(wrapped.in_folder(g.record['page']), mimetype='text/html', max_age=0)
+        if 'pin' in session:                   # back from Plex by hand, rather than sent here by it
+            return redirect(page('signed-in'))
+        return door()
+
+    @app.post('/<key>/sign-in')
+    def sign_in(key):
         now = time.monotonic()
         if len(_sign_ins) == _sign_ins.maxlen and now - _sign_ins[0] < 60:
             return door('Too many people are signing in. Try again in a minute.', status=429)
@@ -140,12 +161,12 @@ def create_app() -> Flask:
             return door("Plex isn't answering. Try again in a moment.", status=502)
         session.clear()
         session['pin'] = pin
-        return redirect(sign_in_address(identity['client'], pin['code'], f'{wrapped.public_url()}/signed-in'))
+        return redirect(sign_in_address(identity['client'], pin['code'], f"{wrapped.link(g.record)}signed-in"))
 
-    @app.get('/signed-in')
-    def signed_in():
+    @app.get('/<key>/signed-in')
+    def signed_in(key):
         if 'pin' not in session:
-            return redirect('/')
+            return redirect(page(''))
         try:
             account = account_behind(identity['client'], session['pin'])
         except (requests.RequestException, KeyError, ValueError) as exc:
@@ -154,36 +175,28 @@ def create_app() -> Flask:
         if account is None:
             return door(waiting=True)
         session.clear()
-        if wrapped.of_account(account) is None:
-            return door("That Plex account doesn't listen to music on this server.", status=403)
         session['account'], session.permanent = account, True
-        return redirect('/')
+        if not is_theirs():
+            session.clear()
+            return door("This link belongs to another Plex account. Sign in with the one it was sent to.", status=403)
+        return redirect(page(''))
 
-    @app.post('/sign-out')
-    def sign_out():
+    @app.post('/<key>/sign-out')
+    def sign_out(key):
         session.clear()
-        return redirect('/')
+        return redirect(page(''))
 
-    @app.get('/clip/<slot>')
-    def clip(slot):
-        record = wrapped.of_account(session['account']) if 'account' in session else None
-        name = ((record or {}).get('clips') or {}).get(slot)
+    @app.get('/<key>/clip/<slot>')
+    def clip(key, slot):
+        name = (g.record.get('clips') or {}).get(slot) if is_theirs() else None
         path = wrapped.in_folder(name) if name else ''
         if not path or not os.path.exists(path):
             abort(404)
         return send_file(path, mimetype='audio/mpeg', conditional=True, max_age=3600)
 
-    @app.get('/<any("site.css", "story.js"):name>')
-    def asset(name):
+    @app.get('/<key>/<any("site.css", "story.js"):name>')
+    def asset(key, name):
         return send_file(os.path.join(wrapped.WEB, name), max_age=0)
-
-    @app.get('/robots.txt')
-    def robots():
-        return 'User-agent: *\nDisallow: /\n', 200, {'Content-Type': 'text/plain'}
-
-    @app.errorhandler(404)
-    def missing(_error):
-        return ('', 404) if request.path.startswith('/clip/') else door('There is nothing here.', status=404)
 
     return app
 
@@ -201,16 +214,15 @@ def serve(address: str = '0.0.0.0', on_port: Optional[int] = None):
     return server
 
 
-def reachable() -> bool:
-    """Whether the site opens at its public address, so nobody is sent to one
-    that doesn't. Asked directly, then through METADATA_PROXY: a site may
-    refuse a VPN's addresses."""
+def reachable(link: str) -> bool:
+    """Whether a link really opens, so nobody is sent one that doesn't. Asked
+    directly, then through METADATA_PROXY: a site may refuse a VPN's addresses."""
     proxy = os.environ.get('METADATA_PROXY', '').strip()
     for proxies in ({}, {'http': proxy, 'https': proxy}) if proxy else ({},):
         try:
-            answer = requests.get(f'{wrapped.public_url()}/', timeout=20, proxies=proxies)
+            answer = requests.get(link, timeout=20, proxies=proxies)
             if answer.status_code == 200 and wrapped.MARK in answer.text[:2000]:
                 return True
         except requests.RequestException as exc:
-            logger.debug(f"The year in music site isn't reached: {exc}")
+            logger.debug(f"The year in music isn't reached: {type(exc).__name__}")
     return False

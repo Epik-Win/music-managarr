@@ -239,29 +239,36 @@ only to the asker.
 
 ## The year in music
 
-A website where everyone signs in with their Plex account and sees their year
-in music (`wrapped.py`, `wrapped_site.py`), told as a full-screen story with
-their own songs playing: minutes, the song and the artist of the year, top
-songs, artists and albums, the year month by month, the hours they listen at,
-their longest streak, and what kind of listener that makes them. It ends with
-a picture to share. Tap to go on, tap the left edge to go back, hold to pause.
+A website where everyone sees their year in music (`wrapped.py`,
+`wrapped_site.py`), with a link of their own and their Plex account. It is told
+as a full-screen story with their own songs playing: minutes, the song and the
+artist of the year, top songs, artists and albums, the year month by month, the
+hours they listen at, their longest streak, and what kind of listener that
+makes them. It ends with a picture to share. Tap to go on, tap the left edge to
+go back, hold to pause.
 
-In December the bot tells every listener once, in their own private thread,
-that theirs is ready, with a button to the site.
+In December the bot sends every listener their link once, in their own private
+thread.
 
 - **The year** is drawn from Plex's play history, which also holds what a
   phone played offline and synced later. A song that has since been moved is
   found again by its names; a deleted one counts with its name. It is redrawn
   every day until January 2, so what stays covers the whole year. Someone with
-  fewer than `WRAPPED_MIN_PLAYS` plays gets none. People are told between
+  fewer than `WRAPPED_MIN_PLAYS` plays gets none. Links are sent between
   10:00 and 21:00.
-- **Signing in** happens on plex.tv. MusicAI sees no password, and keeps only
-  which account signed in, in a signed cookie (60 days). Only people who
-  listen on this server get in, and everyone sees only their own year.
+- **The link is the key.** It ends in 43 random characters, and it is the only
+  way in: the site's bare address, or any other, answers an empty "not found".
+  Everyone's link is different, each year's too, and an old one keeps opening
+  its year. Deleting a person's `key` from `DATA_DIR/wrapped/wrapped.json`
+  retires their link; a new one is made at the next round and replaces it in
+  the message they were sent.
+- **Signing in** comes after, and happens on plex.tv: a link opens only for the
+  Plex account it was made for. MusicAI sees no password, and keeps only which
+  account signed in, in a signed cookie (60 days).
 - **Setting it up:** point a reverse proxy at port `8890` of the container and
-  set `WRAPPED_PUBLIC_URL` to its address, with https. The bot opens the site
-  itself before telling anyone, and waits until it works. Without an address
-  there is no wrap-up.
+  set `WRAPPED_PUBLIC_URL` to its address, with https. The links are in its
+  access log, so turn that off. The bot opens a link itself before sending it,
+  and waits until it works. Without an address there is no wrap-up.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -269,7 +276,8 @@ that theirs is ready, with a button to the site.
 | `WRAPPED_PORT` | `8890` | Port it is served on, inside the container. |
 | `WRAPPED_MIN_PLAYS` | `10` | Fewest plays in the year for a wrap-up. |
 
-Pages, the songs' clips and who was told are kept in `DATA_DIR/wrapped/`.
+Pages, their keys, the songs' clips and who was sent theirs are kept in
+`DATA_DIR/wrapped/`.
 
 ## Settings
 

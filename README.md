@@ -52,9 +52,9 @@ going through a Mullvad VPN tunnel inside the container.
   picks it from a list (or "None of them match", which tries the next
   source). See
   [docs/discord.md](docs/discord.md).
-- **The year in music.** Sign in with Plex on MusicAI's own site and watch
-  your year of listening as a full-screen story, with your songs playing. In
-  December the bot sends everyone there. See
+- **The year in music.** In December, everyone gets a secret link of their own:
+  open it, sign in with Plex, and watch your year of listening as a full-screen
+  story, with your songs playing. See
   [docs/discord.md](docs/discord.md#the-year-in-music).
 - **Metadata that gets fixed.** Drop a mistagged song in a Plex playlist
   called *Fix Metadata* and it is fingerprinted (or identified by its sung

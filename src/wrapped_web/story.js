@@ -20,7 +20,7 @@
   function listen(clip) {
     if (!clip || clip === playing) return;
     playing = clip;
-    sound.src = `/clip/${clip}`;
+    sound.src = `clip/${clip}`;
     sound.play().catch(() => { playing = ''; });
   }
 
