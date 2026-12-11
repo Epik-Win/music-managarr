@@ -52,7 +52,11 @@ Everything else is private:
 - **Requests** go in the requester's own **private thread** under the
   channel, created on their first request and reused after. Only they and
   the admin are in it (plus anyone with *Manage Threads*). Nothing in a
-  thread is auto-deleted, so the request history stays.
+  thread is auto-deleted, so the request history stays. Discord takes a
+  thread off the channel list after a week without messages; the bot keeps
+  every one listed, without posting anything. The admin, who is in all of
+  them, can silence the others' (*Notification Settings → Nothing* in the
+  thread): a bot can't set that for someone.
 - **Admin notices** — errors, the Deezer ARL expiring (with a link to the
   ARL page, `ARL_PUBLIC_URL`), the Manual Fix to-do note (unless Debugarr
   handles Manual Fix, see [fix-metadata.md](fix-metadata.md#manual-fix-and-debugarr))
@@ -236,25 +240,27 @@ only to the asker.
 ## The year in music
 
 In December the bot sends every listener a wrap-up of their year
-(`wrapped.py`), once, in their own private thread: minutes and plays, their
-favourite artists, songs and albums, the year month by month, the hours they
-listen at, their longest streak, and what kind of listener that makes them.
+(`wrapped.py`), once, in their own private thread. The message has the year
+in short: minutes, plays, top artists and songs. The page that goes with it
+has the rest: albums, the year month by month, the hours they listen at,
+their longest streak, and what kind of listener that makes them.
 
 It is drawn from Plex's play history, which also holds what a phone played
 offline and synced later, and only from the listener's own plays. A song that
 has since been moved is found again by its names; a deleted one counts with
-its name. The page is redrawn every day until January 2, so the one that
-stays covers the whole year. Someone with fewer than `WRAPPED_MIN_PLAYS` plays
+its name. The page is redrawn every day until January 2, and the message
+edited to match (an edit notifies nobody), so what stays covers the whole
+year. Someone with fewer than `WRAPPED_MIN_PLAYS` plays
 gets none. Wrap-ups are sent between 10:00 and 21:00.
 
-A page is one file that runs no script and loads nothing. How it is sent:
+A page is one file that runs no script and loads nothing. How it comes:
 
 - **As a link**, with `WRAPPED_PUBLIC_URL` set: the pages are served on
   `WRAPPED_PORT`, for a reverse proxy to forward that address to. Each has a
   long random name, which is the only way to it; anything else is "Not found".
-  The bot opens a link itself before sending it, and waits while it doesn't
-  work.
-- **As a file** in the message, without one.
+  The bot opens a link itself before showing it; until it works, the message
+  goes without, and the link is added to it afterwards.
+- **As a file** with the message, without one.
 
 | Variable | Default | Description |
 |---|---|---|

@@ -378,7 +378,8 @@ def _state_file() -> str:
 
 
 def load() -> Dict[str, Dict[str, dict]]:
-    """{year: {Plex user: {key, checked, plays, minutes, artists, sent}}}"""
+    """{year: {Plex user: their record: the page's key, when it was last drawn,
+    the year in short, and the message it was sent in}}"""
     try:
         with open(_state_file(), encoding='utf-8') as fh:
             return json.load(fh)
@@ -405,13 +406,28 @@ def page_file(key: str) -> str:
     return os.path.join(folder(), f'{key}.html')
 
 
+def cover_file(key: str) -> str:
+    """The picture shown with the message: the artist of the year."""
+    return os.path.join(folder(), f'{key}.jpg')
+
+
+def _save_cover(key: str, data: str) -> bool:
+    """Keep a picture the page carries as a file of its own."""
+    if not data.startswith('data:image/jpeg;base64,'):
+        return False
+    with open(cover_file(key), 'wb') as fh:
+        fh.write(base64.b64decode(data.split(',', 1)[1]))
+    return True
+
+
 def link(record: dict) -> str:
     """The page's public address, or '' when pages aren't reached from outside."""
     return f"{public_url()}/{record['key']}" if public_url() and record.get('key') else ''
 
 
-def mark_sent(year: int, user: str, message_id: int, now: datetime) -> None:
-    _update(year, user, sent={'message': message_id, 'at': now.isoformat(timespec='seconds')})
+def mark_sent(year: int, user: str, sent: dict) -> None:
+    """Remember the message a listener's wrap-up is in, and what it shows."""
+    _update(year, user, sent=sent)
 
 
 def refresh(year: int, listeners: Dict[str, str], admin: str, connect: Callable, now: datetime) -> Dict[str, dict]:
@@ -439,8 +455,12 @@ def refresh(year: int, listeners: Dict[str, str], admin: str, connect: Callable,
             summary = summarise(plays, year, [(a, t) for a, t, _file in taste.requested_songs(user)])
             key = records.get(user, {}).get('key') or secrets.token_urlsafe(24)
             _write(page_file(key), render(summary, listeners[user], picture))
+            best = summary['top_artists']
             _update(year, user, checked=checked, key=key, plays=len(plays), minutes=summary['minutes'],
-                    songs=summary['songs'], artists=summary['artists'])
+                    songs=summary['songs'], artists=summary['artists'], kind=summary['kind'],
+                    top_artists=[a['name'] for a in best],
+                    top_songs=[(t['name'], t['artist']) for t in summary['top_songs']],
+                    cover=_save_cover(key, picture(best[0]['picture'], 520)))
             logger.info(f"🎁 {user}: {year} wrap-up drawn from {len(plays)} plays")
     records = load().get(str(year), {})
     return {user: records[user] for user in listeners if user in records}
@@ -496,7 +516,7 @@ def serve(address: str = '0.0.0.0', on_port: Optional[int] = None) -> ThreadingH
 
 def reachable(url: str) -> bool:
     """Whether a page's public address leads to the page, so that no dead link
-    is sent. Asked directly, then through METADATA_PROXY: a site may refuse a
+    is shown. Asked directly, then through METADATA_PROXY: a site may refuse a
     VPN's addresses."""
     import requests
     proxy = os.environ.get('METADATA_PROXY', '').strip()

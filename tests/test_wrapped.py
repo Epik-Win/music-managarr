@@ -1,13 +1,13 @@
 """The year in music: what a year of plays adds up to, the page, where pages
 are served, and when a listener is sent theirs."""
 import asyncio
-import json
 import os
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
+import discord
 import pytest
 
 import discord_bot
@@ -243,8 +243,14 @@ def test_a_page_is_redrawn_once_a_day_under_the_same_name(plex):
 
 def test_redrawing_keeps_that_it_was_sent(plex):
     refresh(NOON)
-    wrapped.mark_sent(2031, 'robin', 5, NOON)
+    wrapped.mark_sent(2031, 'robin', {'message': 5})
     assert refresh(NOON + timedelta(days=1))['robin']['sent']['message'] == 5
+
+
+def test_the_artist_of_the_year_is_kept_as_a_picture(plex, monkeypatch):
+    monkeypatch.setattr(wrapped, 'picture_reader', lambda server: lambda path, size=0: 'data:image/jpeg;base64,aGVsbG8=')
+    record = refresh(NOON)['robin']
+    assert record['cover'] and open(wrapped.cover_file(record['key']), 'rb').read() == b'hello'
 
 
 def test_the_link(monkeypatch):
@@ -291,12 +297,25 @@ def test_a_link_is_tried_before_it_is_sent(site, plex):
 
 @pytest.fixture
 def discord_side(plex, monkeypatch):
-    sent = []
+    sent, edits = [], []
+
+    class Message:
+        id = 101
+
+        async def edit(self, **kwargs):
+            edits.append(kwargs)
 
     class Thread:
+        id = 55
+
         async def send(self, content=None, **kwargs):
             sent.append((content, kwargs))
-            return SimpleNamespace(id=100 + len(sent))
+            return Message()
+
+        async def fetch_message(self, message_id):
+            if side.deleted:
+                raise discord.NotFound(SimpleNamespace(status=404, reason='gone'), 'gone')
+            return Message()
 
     async def channel():
         return SimpleNamespace(guild=None)
@@ -312,61 +331,106 @@ def discord_side(plex, monkeypatch):
     monkeypatch.setattr(discord_bot, '_member_for', lambda guild, handle: members.get(handle))
     monkeypatch.setattr(discord_bot, 'requester_server', lambda url, user: None)
     monkeypatch.setattr(discord_bot, 'find_music_section', lambda server: None)
-    return sent
+    monkeypatch.setattr(discord_bot.bot, 'get_channel', lambda channel_id: Thread())
+    side = SimpleNamespace(sent=sent, edits=edits, deleted=False)
+    return side
 
 
 def tick(now=NOON):
     asyncio.run(discord_bot._send_wrap_ups(now))
 
 
+def key():
+    return wrapped.load()['2031']['robin']['key']
+
+
 def test_everyone_with_a_year_gets_theirs_once(discord_side):
     tick()
     tick(NOON + timedelta(minutes=30))
     tick(NOON + timedelta(days=2))
-    assert [content for content, _ in discord_side] == ['<@1>']
-    _, kwargs = discord_side[0]
-    assert '252 minutes' in kwargs['embed'].description and '2031' in kwargs['embed'].title
+    assert [content for content, _ in discord_side.sent] == ['<@1>'] and discord_side.edits == []
+
+
+def test_the_message_tells_the_year_in_short(discord_side):
+    tick()
+    embed = discord_side.sent[0][1]['embed']
+    text = '\n'.join([embed.title, embed.description] + [f'{f.name}\n{f.value}' for f in embed.fields])
+    for needle in ('2031', '252 minutes', '1. Zulemo Vark', '1. Paper Lanterns · Zulemo Vark', 'You were The'):
+        assert needle in text, needle
+
+
+def test_names_are_not_read_as_formatting(discord_side, plex):
+    plex.plays['robin'] = [play(f'2031-01-{d:02d}T10:00:00', artist='*Zulemo*', title='_Low_Tide_') for d in range(1, 20)]
+    tick()
+    assert '\\*Zulemo\\*' in discord_side.sent[0][1]['embed'].fields[0].value
 
 
 def test_without_a_public_address_the_page_comes_attached(discord_side):
     tick()
-    _, kwargs = discord_side[0]
-    assert kwargs['file'].filename == '2031-in-music.html' and 'view' not in kwargs
+    kwargs = discord_side.sent[0][1]
+    assert [f.filename for f in kwargs['files']] == ['2031-in-music.html'] and 'view' not in kwargs
 
 
-def test_with_one_the_link_comes_once_it_works(discord_side, monkeypatch):
+def test_with_one_the_link_comes_with_it(discord_side, monkeypatch):
+    monkeypatch.setenv('WRAPPED_PUBLIC_URL', 'https://music.example.test')
+    monkeypatch.setattr(wrapped, 'reachable', lambda url: True)
+    tick()
+    kwargs = discord_side.sent[0][1]
+    assert kwargs['view'].children[0].url == f'https://music.example.test/{key()}' and kwargs['files'] == []
+
+
+def test_a_link_that_does_not_work_yet_is_added_to_the_message_later(discord_side, monkeypatch):
     monkeypatch.setenv('WRAPPED_PUBLIC_URL', 'https://music.example.test')
     monkeypatch.setattr(wrapped, 'reachable', lambda url: False)
     tick()
-    assert discord_side == []
-    monkeypatch.setattr(wrapped, 'reachable', lambda url: True)
     tick(NOON + timedelta(minutes=30))
-    _, kwargs = discord_side[0]
-    key = wrapped.load()['2031']['robin']['key']
-    assert kwargs['view'].children[0].url == f'https://music.example.test/{key}' and 'file' not in kwargs
+    assert len(discord_side.sent) == 1 and 'view' not in discord_side.sent[0][1] and discord_side.edits == []
+    monkeypatch.setattr(wrapped, 'reachable', lambda url: True)
+    tick(NOON + timedelta(minutes=60))
+    tick(NOON + timedelta(minutes=90))
+    assert len(discord_side.sent) == 1 and len(discord_side.edits) == 1
+    assert discord_side.edits[0]['view'].children[0].url == f'https://music.example.test/{key()}'
+
+
+def test_the_numbers_are_kept_up_to_date_in_place(discord_side, plex):
+    tick()
+    plex.plays['robin'] = plex.plays['robin'] + [play('2031-12-31T15:00:00')]
+    tick(datetime(2032, 1, 1, 3))
+    assert len(discord_side.sent) == 1 and '255 minutes' in discord_side.edits[0]['embed'].description
+
+
+def test_a_wrap_up_its_reader_deleted_stays_deleted(discord_side, plex):
+    tick()
+    discord_side.deleted = True
+    plex.plays['robin'] = plex.plays['robin'] + [play('2031-12-31T15:00:00')]
+    for hours in (24, 25):
+        tick(NOON + timedelta(hours=hours))
+    assert len(discord_side.sent) == 1 and discord_side.edits == []
 
 
 @pytest.mark.parametrize('now', [datetime(2031, 11, 20, 12), datetime(2031, 12, 10, 3), datetime(2032, 1, 1, 12)])
 def test_nothing_is_sent_out_of_season_or_at_night(discord_side, now):
     tick(now)
-    assert discord_side == []
+    assert discord_side.sent == []
 
 
 def test_it_can_be_switched_off(discord_side, monkeypatch):
     monkeypatch.setenv('WRAPPED_ENABLED', 'false')
     tick()
-    assert discord_side == [] and not os.path.exists(wrapped.folder())
+    assert discord_side.sent == [] and not os.path.exists(wrapped.folder())
 
 
-def test_a_failed_send_is_tried_again(discord_side, monkeypatch):
+def test_one_listener_s_trouble_is_not_another_s_and_is_tried_again(discord_side, plex, monkeypatch):
+    plex.plays['casey'] = year_of_plays()
     real = discord_bot._request_thread
 
-    async def broken(_channel, _member):
-        raise RuntimeError('Discord is away')
-    monkeypatch.setattr(discord_bot, '_request_thread', broken)
-    with pytest.raises(RuntimeError):
-        tick()
-    assert not json.load(open(wrapped._state_file()))['2031']['robin'].get('sent')
+    async def broken_for_robin(channel, member):
+        if member.display_name == 'Robin':
+            raise RuntimeError('Discord is away')
+        return await real(channel, member)
+    monkeypatch.setattr(discord_bot, '_request_thread', broken_for_robin)
+    tick()
+    assert [content for content, _ in discord_side.sent] == ['<@2>']
     monkeypatch.setattr(discord_bot, '_request_thread', real)
     tick(NOON + timedelta(minutes=30))
-    assert len(discord_side) == 1
+    assert [content for content, _ in discord_side.sent] == ['<@2>', '<@1>']

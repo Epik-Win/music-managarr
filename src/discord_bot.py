@@ -889,6 +889,8 @@ async def on_ready():
             logger.info("Started check_arl_and_notifications background task")
         if not check_wrapped.is_running():
             check_wrapped.start()
+        if not keep_request_threads.is_running():
+            keep_request_threads.start()
     except Exception as _e:
         logger.warning(f"Could not start ARL check task: {_e}")
 
@@ -929,7 +931,6 @@ async def on_ready():
     except Exception as _e:
         logger.warning(f"Could not verify cycle status message on startup: {_e}")
 
-    await _share_request_threads_with_admin()
     await _tidy_requests_channel()
 
 # ---- ARL stale alert background task ----------------------------------------
@@ -1234,25 +1235,52 @@ async def _delete_question_message(interaction: discord.Interaction) -> None:
         logger.warning(f"Could not delete a settled question: {exc}")
 
 
-async def _share_request_threads_with_admin() -> None:
-    """Add the admin to every user's private requests thread they are not
-    in yet."""
+# Discord takes a thread off the channel list once it has been quiet for its
+# hide time, a week at most. Setting that time again counts as activity.
+_THREAD_SHOWN_MINUTES = 10080
+_THREAD_QUIET = timedelta(days=5)
+
+
+def _last_activity(thread) -> datetime:
+    """When Discord last counted something as activity in a thread."""
+    message = discord.utils.snowflake_time(thread.last_message_id or thread.id)
+    return max(message, thread.archive_timestamp or message)
+
+
+async def _keep_request_threads() -> None:
+    """Keep every private requests thread in the channel list of the people in
+    it, and the admin in all of them. Nothing is posted and nobody notified."""
     channel = await _requests_channel()
-    admin = _admin_member(channel.guild) if channel is not None else None
-    if admin is None:
+    if channel is None:
         return
-    added = 0
+    admin = _admin_member(channel.guild)
     for user_id, thread_id in _load_request_threads().items():
-        if str(admin.id) == user_id:
-            continue
         try:
             thread = bot.get_channel(thread_id) or await bot.fetch_channel(thread_id)
-            await thread.add_user(admin)
-            added += 1
+            if thread.locked:
+                continue
+            if thread.archived:
+                await thread.edit(archived=False)
+            elif discord.utils.utcnow() - _last_activity(thread) > _THREAD_QUIET:
+                await thread.edit(auto_archive_duration=4320)
+                await thread.edit(auto_archive_duration=_THREAD_SHOWN_MINUTES)
+            if admin is not None and str(admin.id) != user_id:
+                await thread.add_user(admin)
         except Exception as exc:
-            logger.debug(f"Could not add the admin to request thread {thread_id}: {exc}")
-    if added:
-        logger.info(f"The admin is in {added} private request thread(s)")
+            logger.warning(f"Request thread {thread_id} could not be kept in the channel list: {exc}")
+
+
+@tasks.loop(hours=12)
+async def keep_request_threads() -> None:
+    try:
+        await _keep_request_threads()
+    except Exception as exc:
+        logger.warning(f"Request threads not checked: {exc}")
+
+
+@keep_request_threads.before_loop
+async def _before_keeping_threads() -> None:
+    await bot.wait_until_ready()
 
 
 async def _tidy_requests_channel() -> None:
@@ -2043,7 +2071,7 @@ async def _request_thread(channel, user) -> Optional[discord.Thread]:
         try:
             thread = await channel.create_thread(
                 name=f"🎵 {user.display_name}'s requests", type=discord.ChannelType.private_thread,
-                invitable=False, auto_archive_duration=10080)
+                invitable=False, auto_archive_duration=_THREAD_SHOWN_MINUTES)
             await thread.add_user(user)
             admin = _admin_member(channel.guild)
             if admin is not None and admin.id != user.id:
@@ -3166,7 +3194,7 @@ async def check_ai_playlist_posts() -> None:
 @tasks.loop(minutes=30)
 async def check_wrapped() -> None:
     """In December, draw every listener's year in music and send each theirs,
-    once, in their private thread."""
+    once, in their private thread; after that, the message is kept up to date."""
     try:
         await _send_wrap_ups(datetime.now())
     except Exception as exc:
@@ -3205,42 +3233,84 @@ async def _send_wrap_ups(now: datetime) -> None:
 
     names = {user: member.display_name for user, member in members.items()}
     records = await asyncio.to_thread(wrapped.refresh, year, names, admin, connect, now)
-    if not wrapped.may_send(now):
-        return
     for user, record in records.items():
-        if record.get('key') and not record.get('sent'):
-            if not await _send_wrap_up(channel, members[user], user, record, year, now):
-                return
+        if not record.get('key'):
+            continue
+        try:
+            await _tell_wrap_up(channel, members[user], user, record, year, now)
+        except Exception as exc:
+            logger.warning(f"🎁 {user}'s {year} in music could not be sent: {exc}")
 
 
-async def _send_wrap_up(channel, member, user: str, record: Dict, year: int, now: datetime) -> bool:
-    """Send a listener their wrap-up: its link, or the page itself when pages
-    have no public address. False when the link doesn't work (yet)."""
-    link = wrapped.link(record)
-    if link and not await asyncio.to_thread(wrapped.reachable, link):
-        logger.warning("🎁 The wrap-ups wait: their page doesn't open at WRAPPED_PUBLIC_URL")
-        return False
+async def _tell_wrap_up(channel, member, user: str, record: Dict, year: int, now: datetime) -> None:
+    """Send a listener's wrap-up if it wasn't, else bring the message up to
+    date. The link is shown once it works; the message doesn't wait for it."""
+    sent, link = record.get('sent'), wrapped.link(record)
+    if link and not (sent or {}).get('link') and not await asyncio.to_thread(wrapped.reachable, link):
+        link = ''
+    if not sent and wrapped.may_send(now):
+        await _send_wrap_up(channel, member, user, record, year, link, now)
+    elif sent and (sent.get('plays') != record['plays'] or bool(sent.get('link')) != bool(link)):
+        await _update_wrap_up(user, record, year, link, now)
+
+
+def _wrap_up_embed(record: Dict, year: int, link: str) -> discord.Embed:
+    """A listener's year in short, with the way to the whole of it."""
+    plain = discord.utils.escape_markdown
+    artists = [f"{n}. {plain(name)}" for n, name in enumerate(record['top_artists'], 1)]
+    songs = [f"{n}. {plain(title)} · {plain(artist)}" for n, (title, artist) in enumerate(record['top_songs'], 1)]
+    icon, kind, why = record['kind']
+    embed = discord.Embed(
+        title=f"🎁 Your {year} in music", url=link or None, color=discord.Color.purple(),
+        description=(f"**{record['minutes']:,} minutes** of music: **{record['plays']:,}** plays of "
+                     f"**{record['songs']:,}** songs by **{record['artists']:,}** artists."))
+    embed.add_field(name="🎤 Your top artists", value="\n".join(artists)[:1024], inline=False)
+    embed.add_field(name="🎵 Your top songs", value="\n".join(songs)[:1024], inline=False)
+    embed.add_field(name=f"{icon} You were {kind}", value=why, inline=False)
+    if record.get('cover'):
+        embed.set_thumbnail(url="attachment://cover.jpg")
+    embed.set_footer(text="It keeps counting until the new year.")
+    return embed
+
+
+def _wrap_up_button(year: int, link: str) -> Optional[discord.ui.View]:
+    if not link:
+        return None
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label=f"Open my {year}", emoji="🎧", url=link))
+    return view
+
+
+async def _send_wrap_up(channel, member, user: str, record: Dict, year: int, link: str, now: datetime) -> None:
+    """Send a listener their wrap-up: the year in short, and the whole page
+    behind a button, or as a file when pages have no public address."""
     thread = await _request_thread(channel, member)
     if thread is None:
-        return True
-    embed = discord.Embed(
-        title=f"🎁 Your {year} in music",
-        description=(
-            f"**{record['minutes']:,} minutes**, **{record['songs']:,} songs**, "
-            f"**{record['artists']:,} artists**, and one favourite above them all. "
-            + ("Tap the button to look back." if link else "Open the page to look back.")),
-        url=link or None, color=discord.Color.purple())
-    embed.set_footer(text="It keeps counting until the new year.")
-    if link:
-        view = discord.ui.View(timeout=None)
-        view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label=f"Open my {year}", emoji="🎧", url=link))
-        extra = {'view': view}
-    else:
-        extra = {'file': discord.File(wrapped.page_file(record['key']), filename=f"{year}-in-music.html")}
-    sent = await thread.send(member.mention, embed=embed, **extra)
-    wrapped.mark_sent(year, user, sent.id, now)
-    logger.info(f"🎁 {user}'s {year} in music sent")
-    return True
+        return
+    files = []
+    if record.get('cover'):
+        files.append(discord.File(wrapped.cover_file(record['key']), filename="cover.jpg"))
+    if not wrapped.public_url():
+        files.append(discord.File(wrapped.page_file(record['key']), filename=f"{year}-in-music.html"))
+    view = _wrap_up_button(year, link)
+    sent = await thread.send(member.mention, embed=_wrap_up_embed(record, year, link), files=files,
+                             **({'view': view} if view else {}))
+    wrapped.mark_sent(year, user, {'thread': thread.id, 'message': sent.id, 'link': bool(link),
+                                   'plays': record['plays'], 'at': now.isoformat(timespec='seconds')})
+    logger.info(f"🎁 {user}'s {year} in music sent" + ("" if link else ", without a link to its page yet"))
+
+
+async def _update_wrap_up(user: str, record: Dict, year: int, link: str, now: datetime) -> None:
+    """Bring a wrap-up already sent up to date, in place: an edit notifies
+    nobody. One its reader deleted stays deleted."""
+    sent = dict(record['sent'], link=bool(link), plays=record['plays'])
+    try:
+        thread = bot.get_channel(sent['thread']) or await bot.fetch_channel(sent['thread'])
+        message = await thread.fetch_message(sent['message'])
+        await message.edit(embed=_wrap_up_embed(record, year, link), view=_wrap_up_button(year, link))
+    except discord.NotFound:
+        pass
+    wrapped.mark_sent(year, user, sent)
 
 
 def _ai_playlist_for_everyone(interaction) -> bool:
