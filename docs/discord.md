@@ -239,37 +239,37 @@ only to the asker.
 
 ## The year in music
 
-In December the bot sends every listener a wrap-up of their year
-(`wrapped.py`), once, in their own private thread. The message has the year
-in short: minutes, plays, top artists and songs. The page that goes with it
-has the rest: albums, the year month by month, the hours they listen at,
-their longest streak, and what kind of listener that makes them.
+A website where everyone signs in with their Plex account and sees their year
+in music (`wrapped.py`, `wrapped_site.py`), told as a full-screen story with
+their own songs playing: minutes, the song and the artist of the year, top
+songs, artists and albums, the year month by month, the hours they listen at,
+their longest streak, and what kind of listener that makes them. It ends with
+a picture to share. Tap to go on, tap the left edge to go back, hold to pause.
 
-It is drawn from Plex's play history, which also holds what a phone played
-offline and synced later, and only from the listener's own plays. A song that
-has since been moved is found again by its names; a deleted one counts with
-its name. The page is redrawn every day until January 2, and the message
-edited to match (an edit notifies nobody), so what stays covers the whole
-year. Someone with fewer than `WRAPPED_MIN_PLAYS` plays
-gets none. Wrap-ups are sent between 10:00 and 21:00.
+In December the bot tells every listener once, in their own private thread,
+that theirs is ready, with a button to the site.
 
-A page is one file that runs no script and loads nothing. How it comes:
-
-- **As a link**, with `WRAPPED_PUBLIC_URL` set: the pages are served on
-  `WRAPPED_PORT`, for a reverse proxy to forward that address to. Each has a
-  long random name, which is the only way to it; anything else is "Not found".
-  The bot opens a link itself before showing it; until it works, the message
-  goes without, and the link is added to it afterwards.
-- **As a file** with the message, without one.
+- **The year** is drawn from Plex's play history, which also holds what a
+  phone played offline and synced later. A song that has since been moved is
+  found again by its names; a deleted one counts with its name. It is redrawn
+  every day until January 2, so what stays covers the whole year. Someone with
+  fewer than `WRAPPED_MIN_PLAYS` plays gets none. People are told between
+  10:00 and 21:00.
+- **Signing in** happens on plex.tv. MusicAI sees no password, and keeps only
+  which account signed in, in a signed cookie (60 days). Only people who
+  listen on this server get in, and everyone sees only their own year.
+- **Setting it up:** point a reverse proxy at port `8890` of the container and
+  set `WRAPPED_PUBLIC_URL` to its address, with https. The bot opens the site
+  itself before telling anyone, and waits until it works. Without an address
+  there is no wrap-up.
 
 | Variable | Default | Description |
 |---|---|---|
-| `WRAPPED_ENABLED` | `true` | `false` sends no wrap-ups. |
-| `WRAPPED_PUBLIC_URL` | — | Public address of the pages, e.g. `https://wrapped.example.com`. |
-| `WRAPPED_PORT` | `8890` | Port the pages are served on, inside the container. |
+| `WRAPPED_PUBLIC_URL` | — | The site's address, e.g. `https://wrapped.example.com`. |
+| `WRAPPED_PORT` | `8890` | Port it is served on, inside the container. |
 | `WRAPPED_MIN_PLAYS` | `10` | Fewest plays in the year for a wrap-up. |
 
-Pages and what was sent are kept in `DATA_DIR/wrapped/`.
+Pages, the songs' clips and who was told are kept in `DATA_DIR/wrapped/`.
 
 ## Settings
 

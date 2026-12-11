@@ -145,7 +145,7 @@ See [discord.md](discord.md) and [downloads.md](downloads.md#deezer-login-arl).
 | `ARL_SERVER_SECRET` | `musicai` | Passphrase of the ARL paste form — change it. |
 | `ARL_PUBLIC_URL` | — | Public address of the ARL page. |
 | `DISCORD_GUIDE_NOTE` | — | A line added at the end of the pinned guide. |
-| `WRAPPED_PUBLIC_URL`, `WRAPPED_PORT` | — / `8890` | Where the yearly wrap-ups are reached, and the port they are served on ([discord.md](discord.md#the-year-in-music)). |
+| `WRAPPED_PUBLIC_URL`, `WRAPPED_PORT` | — / `8890` | Address of the year in music site, and the port it is served on ([discord.md](discord.md#the-year-in-music)). |
 | `DEEZER_APP_ID`, `DEEZER_APP_SECRET`, `DEEZER_REDIRECT_URI` | — | Optional Deezer OAuth app. |
 | `PROJECT_ENV_FILE` | `/app/data/project.env` | The mounted `.env` the ARL page updates. |
 | `FLASK_SECRET` | random | Session key of the ARL page. |

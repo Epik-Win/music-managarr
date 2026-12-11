@@ -149,11 +149,12 @@ def song_from_plex(track, features: Optional[dict] = None) -> Optional[Song]:
         last_played=_epoch(f.get('last_played', getattr(track, 'lastViewedAt', None))),
         added=_epoch(f.get('date_added', getattr(track, 'addedAt', None))),
         album_rating=float(f.get('album_rating') or 0),
-        path=_file_of(track),
+        path=file_of(track),
     )
 
 
-def _file_of(track) -> str:
+def file_of(track) -> str:
+    """A Plex track's file, as MusicAI sees it."""
     try:
         from paths import host_to_container
         return os.path.normpath(host_to_container(track.media[0].parts[0].file))

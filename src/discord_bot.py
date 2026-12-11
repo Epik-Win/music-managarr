@@ -107,6 +107,7 @@ import arl_auto
 import request_history
 import users as _users
 import wrapped
+import wrapped_site
 from paths import host_to_container as convert_host_path_to_container_path
 
 # Discord handle -> Plex username, admin first. Loaded from the Wizarr file.
@@ -3189,12 +3190,12 @@ async def check_ai_playlist_posts() -> None:
             logger.info(f"🗑️ Nobody has '{record['title']}' in Plex any more: its post is removed")
 
 
-# -- the year in music (wrapped.py) ------------------------------------------------
+# -- the year in music (wrapped.py, wrapped_site.py) --------------------------------
 
-@tasks.loop(minutes=30)
+@tasks.loop(minutes=15)
 async def check_wrapped() -> None:
-    """In December, draw every listener's year in music and send each theirs,
-    once, in their private thread; after that, the message is kept up to date."""
+    """In December, draw every listener's year in music and tell each of them
+    once, in their private thread, where to see theirs."""
     try:
         await _send_wrap_ups(datetime.now())
     except Exception as exc:
@@ -3203,19 +3204,19 @@ async def check_wrapped() -> None:
 
 @check_wrapped.before_loop
 async def _serve_wrap_ups() -> None:
-    """The pages are served from the first start on, all year: a link sent
-    last December still opens."""
+    """The site is served from the first start on, all year: last December's
+    wrap-up can still be seen."""
     await bot.wait_until_ready()
-    if wrapped.enabled() and wrapped.public_url():
+    if wrapped.public_url():
         try:
-            wrapped.serve()
-            logger.info(f"🎁 Wrap-up pages served on port {wrapped.port()}")
+            wrapped_site.serve()
+            logger.info(f"🎁 The year in music is served on port {wrapped.port()}")
         except OSError as exc:
-            logger.warning(f"🎁 Wrap-up pages can't be served on port {wrapped.port()}: {exc}")
+            logger.warning(f"🎁 The year in music can't be served on port {wrapped.port()}: {exc}")
 
 
 async def _send_wrap_ups(now: datetime) -> None:
-    year = wrapped.year_due(now) if wrapped.enabled() else None
+    year = wrapped.year_due(now) if wrapped.public_url() else None
     plex_url = os.environ.get('PLEX_URL', '').strip()
     channel = await _requests_channel() if year and plex_url else None
     if channel is None:
@@ -3233,84 +3234,34 @@ async def _send_wrap_ups(now: datetime) -> None:
 
     names = {user: member.display_name for user, member in members.items()}
     records = await asyncio.to_thread(wrapped.refresh, year, names, admin, connect, now)
-    for user, record in records.items():
-        if not record.get('key'):
-            continue
+    waiting = [user for user, record in records.items() if record.get('page') and not record.get('sent')]
+    if not waiting or not wrapped.may_send(now):
+        return
+    if not await asyncio.to_thread(wrapped_site.reachable):
+        logger.warning("🎁 The year in music waits: its site doesn't open at WRAPPED_PUBLIC_URL")
+        return
+    for user in waiting:
         try:
-            await _tell_wrap_up(channel, members[user], user, record, year, now)
+            await _send_wrap_up(channel, members[user], user, year, now)
         except Exception as exc:
             logger.warning(f"🎁 {user}'s {year} in music could not be sent: {exc}")
 
 
-async def _tell_wrap_up(channel, member, user: str, record: Dict, year: int, now: datetime) -> None:
-    """Send a listener's wrap-up if it wasn't, else bring the message up to
-    date. The link is shown once it works; the message doesn't wait for it."""
-    sent, link = record.get('sent'), wrapped.link(record)
-    if link and not (sent or {}).get('link') and not await asyncio.to_thread(wrapped.reachable, link):
-        link = ''
-    if not sent and wrapped.may_send(now):
-        await _send_wrap_up(channel, member, user, record, year, link, now)
-    elif sent and (sent.get('plays') != record['plays'] or bool(sent.get('link')) != bool(link)):
-        await _update_wrap_up(user, record, year, link, now)
-
-
-def _wrap_up_embed(record: Dict, year: int, link: str) -> discord.Embed:
-    """A listener's year in short, with the way to the whole of it."""
-    plain = discord.utils.escape_markdown
-    artists = [f"{n}. {plain(name)}" for n, name in enumerate(record['top_artists'], 1)]
-    songs = [f"{n}. {plain(title)} · {plain(artist)}" for n, (title, artist) in enumerate(record['top_songs'], 1)]
-    icon, kind, why = record['kind']
-    embed = discord.Embed(
-        title=f"🎁 Your {year} in music", url=link or None, color=discord.Color.purple(),
-        description=(f"**{record['minutes']:,} minutes** of music: **{record['plays']:,}** plays of "
-                     f"**{record['songs']:,}** songs by **{record['artists']:,}** artists."))
-    embed.add_field(name="🎤 Your top artists", value="\n".join(artists)[:1024], inline=False)
-    embed.add_field(name="🎵 Your top songs", value="\n".join(songs)[:1024], inline=False)
-    embed.add_field(name=f"{icon} You were {kind}", value=why, inline=False)
-    if record.get('cover'):
-        embed.set_thumbnail(url="attachment://cover.jpg")
-    embed.set_footer(text="It keeps counting until the new year.")
-    return embed
-
-
-def _wrap_up_button(year: int, link: str) -> Optional[discord.ui.View]:
-    if not link:
-        return None
-    view = discord.ui.View(timeout=None)
-    view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label=f"Open my {year}", emoji="🎧", url=link))
-    return view
-
-
-async def _send_wrap_up(channel, member, user: str, record: Dict, year: int, link: str, now: datetime) -> None:
-    """Send a listener their wrap-up: the year in short, and the whole page
-    behind a button, or as a file when pages have no public address."""
+async def _send_wrap_up(channel, member, user: str, year: int, now: datetime) -> None:
+    """Tell a listener, in their private thread, that their year is ready."""
     thread = await _request_thread(channel, member)
     if thread is None:
         return
-    files = []
-    if record.get('cover'):
-        files.append(discord.File(wrapped.cover_file(record['key']), filename="cover.jpg"))
-    if not wrapped.public_url():
-        files.append(discord.File(wrapped.page_file(record['key']), filename=f"{year}-in-music.html"))
-    view = _wrap_up_button(year, link)
-    sent = await thread.send(member.mention, embed=_wrap_up_embed(record, year, link), files=files,
-                             **({'view': view} if view else {}))
-    wrapped.mark_sent(year, user, {'thread': thread.id, 'message': sent.id, 'link': bool(link),
-                                   'plays': record['plays'], 'at': now.isoformat(timespec='seconds')})
-    logger.info(f"🎁 {user}'s {year} in music sent" + ("" if link else ", without a link to its page yet"))
-
-
-async def _update_wrap_up(user: str, record: Dict, year: int, link: str, now: datetime) -> None:
-    """Bring a wrap-up already sent up to date, in place: an edit notifies
-    nobody. One its reader deleted stays deleted."""
-    sent = dict(record['sent'], link=bool(link), plays=record['plays'])
-    try:
-        thread = bot.get_channel(sent['thread']) or await bot.fetch_channel(sent['thread'])
-        message = await thread.fetch_message(sent['message'])
-        await message.edit(embed=_wrap_up_embed(record, year, link), view=_wrap_up_button(year, link))
-    except discord.NotFound:
-        pass
-    wrapped.mark_sent(year, user, sent)
+    embed = discord.Embed(
+        title=f"🎁 Your {year} in music is here", url=wrapped.public_url(), color=discord.Color.purple(),
+        description="The songs you played most, the artists you kept coming back to, and the days you wouldn't stop.\n"
+                    "**Sign in with Plex and press play.** 🔊")
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label=f"See my {year}", emoji="🎧",
+                                    url=wrapped.public_url()))
+    sent = await thread.send(member.mention, embed=embed, view=view)
+    wrapped.mark_sent(year, user, {'thread': thread.id, 'message': sent.id, 'at': now.isoformat(timespec='seconds')})
+    logger.info(f"🎁 {user} was sent their {year} in music")
 
 
 def _ai_playlist_for_everyone(interaction) -> bool:

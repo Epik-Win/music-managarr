@@ -1,0 +1,170 @@
+{% macro art(path, size, class) %}{% set data = picture(path, size) %}{% if data %}<img class="{{ class }}" src="{{ data }}" alt="" draggable="false">{% else %}<span class="{{ class }} blank" aria-hidden="true">♪</span>{% endif %}{% endmacro %}
+{% macro times(n) %}{{ n|number }} {{ 'play' if n == 1 else 'plays' }}{% endmacro %}
+{% macro song(slot) %}{% if slot in clips %} data-clip="{{ slot }}"{% endif %}{% endmacro %}
+{% macro ranking(entries) %}
+<ol class="ranking">
+{% for e in entries %}
+  <li class="rise" style="--i:{{ loop.index + 1 }}"><span class="rank">{{ loop.index }}</span>{{ art(e.picture, 180, 'thumb') }}
+    <span class="what"><b>{{ e.name }}</b>{% if e.artist %}<small>{{ e.artist }}</small>{% endif %}</span>
+    <span class="count">{{ e.plays|number }}<small>{{ 'play' if e.plays == 1 else 'plays' }}</small></span></li>
+{% endfor %}
+</ol>
+{% endmacro %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="generator" content="{{ mark }}">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b10">
+<title>{{ name }}'s {{ s.year }} in music</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http%3A//www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236a35ff'/%3E%3Cpath d='M12 9l12 7-12 7z' fill='%23d4ff3a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/site.css">
+<script src="/story.js" defer></script>
+</head>
+<body>
+<main class="stage">
+  <div class="progress" aria-hidden="true"></div>
+  <button class="sound" type="button" aria-pressed="false" aria-label="Mute" hidden>🔊</button>
+
+  <section class="slide night cover" data-hold="0">
+    <div class="collage" aria-hidden="true">{% for path in s.covers %}{% set data = picture(path, 240) %}{% if data %}<img src="{{ data }}" alt="" draggable="false">{% endif %}{% endfor %}</div>
+    <p class="kicker rise">{{ name }}</p>
+    <h1 class="rise" style="--i:1">Your {{ s.year }} in music</h1>
+    <div class="rise" style="--i:2"><button class="pill next" type="button">Press play ▶</button></div>
+  </section>
+
+  <section class="slide lime waves"{{ song('second') }}>
+    <p class="kicker rise">This year you listened for</p>
+    <p class="giant rise" style="--i:1" data-count="{{ s.minutes }}">{{ s.minutes|number }}</p>
+    <h2 class="rise" style="--i:2">minute{{ '' if s.minutes == 1 else 's' }}</h2>
+    <p class="lead rise" style="--i:8">That's {{ s.minutes|duration }} of music, back to back.</p>
+  </section>
+
+  {% if s.genres|count >= 3 %}
+  <section class="slide violet rings">
+    <p class="kicker rise">{{ s.songs|number }} songs, {{ s.artists|number }} artists, one sound</p>
+    <h2 class="rise" style="--i:1">You were all about {{ s.genres[0][0] }}</h2>
+    <div class="shares">
+    {% for genre, share in s.genres %}
+      <div class="rise" style="--i:{{ loop.index + 2 }}"><span class="row"><b>{{ genre }}</b><span>{{ share|percent }}</span></span><i class="bar" style="--w:{{ (100 * share / s.genres[0][1])|round(1) }}%"></i></div>
+    {% endfor %}
+    </div>
+  </section>
+  {% else %}
+  <section class="slide violet rings">
+    <p class="kicker rise">That's</p>
+    <p class="giant rise" style="--i:1" data-count="{{ s.songs }}">{{ s.songs|number }}</p>
+    <h2 class="rise" style="--i:2">different songs</h2>
+    <p class="lead rise" style="--i:6">by {{ s.artists|number }} artists, over {{ s.days|number }} days.</p>
+  </section>
+  {% endif %}
+
+  {% set top = s.top_songs[0] %}
+  <section class="slide ember rays"{{ song('first') }}>
+    <p class="kicker rise">One song beat them all</p>
+    <div class="disc rise" style="--i:1">{{ art(top.picture, 420, 'label') }}</div>
+    <h2 class="rise clip" style="--i:5">{{ top.name }}</h2>
+    <p class="lead rise" style="--i:6">{{ top.artist }}. You played it <b>{{ top.plays|number }} time{{ '' if top.plays == 1 else 's' }}</b>.</p>
+  </section>
+
+  {% if s.top_songs|count >= 3 %}
+  <section class="slide night pink-accent" data-hold="9000">
+    <h2 class="rise">Your top songs</h2>
+    {{ ranking(s.top_songs) }}
+  </section>
+  {% endif %}
+
+  {% set star = s.top_artists[0] %}
+  <section class="slide pink portrait"{{ song('artist') }}>
+    <div class="hero">{{ art(star.picture, 700, 'face') }}</div>
+    <p class="kicker rise" style="--i:1">Your artist of the year</p>
+    <h2 class="rise clip huge" style="--i:2">{{ star.name }}</h2>
+    <p class="lead rise" style="--i:4"><b>{{ times(star.plays) }}</b> and {{ star.minutes|number }} minutes together{% if star.first != s['from'] %}, since {{ star.first|day }}{% endif %}.</p>
+  </section>
+
+  {% if s.top_artists|count >= 3 %}
+  <section class="slide ink lime-accent" data-hold="9000">
+    <h2 class="rise">Your top artists</h2>
+    {{ ranking(s.top_artists) }}
+  </section>
+  {% endif %}
+
+  {% if s.top_albums|count >= 3 %}
+  <section class="slide blue waves" data-hold="9000">
+    <h2 class="rise">The albums you lived in</h2>
+    {{ ranking(s.top_albums) }}
+  </section>
+  {% endif %}
+
+  {% if s.months|select|list|count >= 3 %}
+  <section class="slide forest"{{ song('third') }}>
+    <p class="kicker rise">Minutes, month by month</p>
+    <h2 class="rise" style="--i:1">{{ month_names[peak_month] }} was the loudest</h2>
+    <div class="bars" role="img" aria-label="{% for m in s.months %}{{ month_names[loop.index0] }} {{ m|number }} minutes{{ ', ' if not loop.last }}{% endfor %}">
+    {% for m in s.months %}
+      <span{% if loop.index0 == peak_month %} class="peak"{% endif %} title="{{ month_names[loop.index0] }}: {{ m|number }} minutes" style="--h:{{ (100 * m / s.months[peak_month])|round(1) }}%;--i:{{ loop.index }}">{% if loop.index0 == peak_month %}<em>{{ m|number }}</em>{% endif %}<i></i></span>
+    {% endfor %}
+    </div>
+    <div class="axis" aria-hidden="true">{% for m in month_names %}<span>{{ m[0] }}</span>{% endfor %}</div>
+  </section>
+  {% endif %}
+
+  {% if s.month_artists|count >= 3 %}
+  <section class="slide night pink-accent" data-hold="9000">
+    <p class="kicker rise">Every month had a favourite</p>
+    <ul class="chapters{{ ' many' if s.month_artists|count > 9 }}">
+    {% for c in s.month_artists %}
+      <li class="rise" style="--i:{{ loop.index }}">{{ art(c.picture, 200, 'thumb') }}<small>{{ month_names[c.month - 1][:3] }}</small><b>{{ c.name }}</b></li>
+    {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if s.plays >= 30 %}
+  <section class="slide amber">
+    <p class="kicker rise">When you press play</p>
+    <h2 class="rise" style="--i:1">{{ peak_hour|hour }} is your hour</h2>
+    <p class="lead rise" style="--i:2">And {{ peak_weekday }} are your day.</p>
+    <div class="bars" role="img" aria-label="{% for h in s.hours %}{{ loop.index0|hour }}: {{ times(h) }}{{ ', ' if not loop.last }}{% endfor %}">
+    {% for h in s.hours %}
+      <span{% if loop.index0 == peak_hour %} class="peak"{% endif %} title="{{ loop.index0|hour }}: {{ times(h) }}" style="--h:{{ (100 * h / s.hours[peak_hour])|round(1) }}%;--i:{{ loop.index // 2 }}"><i></i></span>
+    {% endfor %}
+    </div>
+    <div class="axis quarters" aria-hidden="true"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span></div>
+  </section>
+  {% endif %}
+
+  <section class="slide plum rays" data-hold="10000"{{ song('second') }}>
+    <h2 class="rise">For the record</h2>
+    <div class="moments">
+      <div class="rise" style="--i:1"><small>Your year began on {{ s.first_play.day|day }} with</small><b>{{ s.first_play.name }}</b></div>
+      {% if s.days > 1 %}<div class="rise" style="--i:2"><small>Your biggest day, {{ s.big_day.day|day }}</small><b>{{ s.big_day.minutes|duration }}</b></div>{% endif %}
+      {% if s.streak.days >= 3 %}<div class="rise" style="--i:3"><small>Your longest streak</small><b>{{ s.streak.days }} days in a row</b></div>{% endif %}
+      {% if s.repeat.plays >= 3 %}<div class="rise" style="--i:4"><small>On repeat on {{ s.repeat.day|day }}</small><b>{{ s.repeat.name }}, {{ s.repeat.plays }} times</b></div>{% endif %}
+      {% if s.asked and s.asked.best.plays >= 2 %}<div class="rise" style="--i:5"><small>You asked for it, then played it most</small><b>{{ s.asked.best.name }}</b></div>{% endif %}
+    </div>
+  </section>
+
+  <section class="slide mint rings"{{ song('first') }}>
+    <p class="kicker rise">This year, you were</p>
+    <div class="icon rise" style="--i:1" aria-hidden="true">{{ s.kind[0] }}</div>
+    <h2 class="rise huge" style="--i:3">{{ s.kind[1] }}</h2>
+    <p class="lead rise" style="--i:5">{{ s.kind[2] }}</p>
+  </section>
+
+  <section class="slide night poster-slide" data-hold="0">
+    <div class="poster rise" id="poster" data-year="{{ s.year }}" data-name="{{ name }}" data-minutes="{{ s.minutes|number }}" data-kind="{{ s.kind[0] }} {{ s.kind[1] }}">
+      <div class="top">{{ art(star.picture, 520, 'thumb') }}<div><small>{{ name }}</small><b>{{ s.year }} in music</b></div></div>
+      <div class="pair">
+        <div><small>Top artists</small><ol class="artists">{% for e in s.top_artists %}<li>{{ e.name }}</li>{% endfor %}</ol></div>
+        <div><small>Top songs</small><ol class="songs">{% for e in s.top_songs %}<li>{{ e.name }}</li>{% endfor %}</ol></div>
+      </div>
+      <div class="pair"><div><small>Minutes</small><b>{{ s.minutes|number }}</b></div><div><small>You were</small><b>{{ s.kind[1] }}</b></div></div>
+    </div>
+    <div class="actions rise" style="--i:3"><button class="pill save" type="button">Share picture</button><button class="pill quiet again" type="button">Watch again</button></div>
+    <p class="small rise" style="--i:4">Plays from {{ s['from']|day }} to {{ s.to|day }}</p>
+  </section>
+</main>
+</body>
+</html>

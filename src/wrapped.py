@@ -1,29 +1,26 @@
-"""The year in music: every listener's own wrap-up, sent in December.
+"""The year in music: every listener's wrap-up of their year.
 
 A listener's year is read from Plex's play history (plays synced from a phone
-that was offline are in it) and drawn as one page in the style of the yearly
-recaps of streaming services: total listening, favourite artists, songs and
-albums, the year month by month, the hours they listen at, and what kind of
-listener that makes them. The page is a single file with no script and nothing
-loaded from elsewhere, so it also opens as a plain file.
+that was offline are in it) and told as a full-screen story in the style of
+the yearly recaps of streaming services: total listening, favourite songs,
+artists and albums, the year month by month, the hours they listen at, what
+kind of listener that makes them, with clips of their own songs playing.
 
-Pages are kept in DATA_DIR/wrapped under names nobody can guess; the name is
-the only key to a page. With WRAPPED_PUBLIC_URL set, they are served on
-WRAPPED_PORT for a reverse proxy. The Discord bot (check_wrapped) sends every
-listener theirs, once a year, in their private thread. A page is redrawn every
-day until the year is over, so the one that stays covers the whole year.
+In December the pages are drawn every day, until the year is over, so the one
+that stays covers the whole year. wrapped_site.py is the website they are seen
+on, after signing in with Plex; the Discord bot (check_wrapped) tells every
+listener once, in their private thread, that theirs is ready.
 """
 import base64
+import hashlib
 import json
 import logging
 import os
 import re
-import secrets
-import threading
+import subprocess
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import taste
@@ -31,11 +28,10 @@ from text_repair import fix_mojibake
 
 logger = logging.getLogger('musicai.wrapped')
 
-# A page says it is one of these, so the bot can tell that a link really leads to it.
+# A page says it is one of these, so the bot can tell that the link really leads to the site.
 MARK = 'musicai-wrapped'
 REDRAW_HOURS = 20
 USUAL_SONG_SECONDS = 210.0
-_KEY = re.compile(r'^/([A-Za-z0-9_-]{20,64})$')
 # What a video's title adds to its song's: "(Official Video)", "[Lyrics]".
 _VIDEO_WORDS = re.compile(
     r'\s*[(\[“"][^)\]”"]*\b(?:official\s+(?:music\s+|lyrics?\s+)?(?:video|audio|visuali[sz]er)|music\s+video'
@@ -43,12 +39,8 @@ _VIDEO_WORDS = re.compile(
 _NO_ARTIST = {'', 'various artists', 'various', 'unknown artist', '[unknown artist]', '[unknown]'}
 
 
-def enabled() -> bool:
-    return os.environ.get('WRAPPED_ENABLED', 'true').strip().lower() in ('1', 'true', 'yes', 'on')
-
-
 def public_url() -> str:
-    """Where the pages are reached from outside; empty when they aren't."""
+    """The site's address; without one there are no wrap-ups."""
     return os.environ.get('WRAPPED_PUBLIC_URL', '').strip().rstrip('/')
 
 
@@ -72,7 +64,7 @@ def year_due(now: datetime) -> Optional[int]:
 
 
 def may_send(now: datetime) -> bool:
-    """Wrap-ups are sent in December, during the day."""
+    """People are told in December, during the day."""
     return now.month == 12 and 10 <= now.hour < 21
 
 
@@ -89,6 +81,7 @@ class Play:
     genres: Tuple[str, ...] = ()
     cover: str = ''                 # Plex picture paths
     portrait: str = ''
+    file: str = ''                  # the song's file, '' when it is gone
 
 
 class Library:
@@ -150,7 +143,8 @@ def read_plays(server, section, accounts: Set[int], year: int, library: Library)
             genres=library.genres.get(str(track.grandparentRatingKey), ()) if track is not None else (),
             cover=(getattr(track, 'parentThumb', None) or getattr(track, 'thumb', None) or '')
             if track is not None else '',
-            portrait=library.portraits.get(taste.artist_key(artist), '')))
+            portrait=library.portraits.get(taste.artist_key(artist), ''),
+            file=taste.file_of(track) if track is not None else ''))
     plays.sort(key=lambda p: p.when)
     return _without_doubles(plays)
 
@@ -175,7 +169,7 @@ class _Tally:
 
     def __init__(self):
         self.plays, self.seconds = 0, 0.0
-        self.names, self.pictures, self.songs = Counter(), Counter(), set()
+        self.names, self.pictures, self.files, self.songs = Counter(), Counter(), Counter(), set()
         self.first: Optional[Play] = None
 
     def add(self, play: Play, name, picture: str, seconds: float) -> None:
@@ -185,6 +179,8 @@ class _Tally:
         self.songs.add(taste.song_key(play.artist, play.title))
         if picture:
             self.pictures[picture] += 1
+        if play.file:
+            self.files[play.file] += 1
         if self.first is None or play.when < self.first.when:
             self.first = play
 
@@ -195,6 +191,11 @@ class _Tally:
     @property
     def picture(self) -> str:
         return self.pictures.most_common(1)[0][0] if self.pictures else ''
+
+    @property
+    def best_files(self) -> List[str]:
+        """The files played most: an artist's first few songs."""
+        return [file for file, _count in self.files.most_common(5)]
 
 
 def _ranked(tallies: Iterable[_Tally]) -> List[_Tally]:
@@ -280,7 +281,7 @@ def summarise(plays: Sequence[Play], year: int, asked: Iterable[Tuple[str, str]]
         name = tally.name
         title, artist = name if isinstance(name, tuple) else (name, '')
         return {'name': title, 'artist': artist, 'plays': tally.plays, 'minutes': round(tally.seconds / 60),
-                'picture': tally.picture, 'first': tally.first.when.date()}
+                'picture': tally.picture, 'files': tally.best_files, 'first': tally.first.when.date()}
 
     return {
         'year': year, 'plays': n, 'minutes': round(total / 60), 'songs': len(songs), 'artists': len(artists),
@@ -350,21 +351,68 @@ def _duration(minutes: int) -> str:
     return ' and '.join(words) or 'a moment'
 
 
-def render(summary: dict, name: str, picture: Callable[[str, int], str] = lambda path, size=0: '') -> str:
-    """The wrap-up page."""
+WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wrapped_web')
+
+
+def render(summary: dict, name: str, picture: Callable[[str, int], str] = lambda path, size=0: '',
+           clips: Iterable[str] = ()) -> str:
+    """The wrap-up page. `clips` are the songs it can play."""
     import jinja2
-    env = jinja2.Environment(loader=jinja2.FileSystemLoader(os.path.dirname(os.path.abspath(__file__))),
-                             autoescape=True, trim_blocks=True, lstrip_blocks=True)
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(WEB), autoescape=True, trim_blocks=True, lstrip_blocks=True)
     env.filters.update(day=_day, hour=_hour, duration=_duration,
                        number=lambda n: f'{n:,}', percent=lambda share: f'{share:.0%}')
     weekday = max(range(7), key=lambda d: summary['weekdays'][d])
-    return env.get_template('wrapped.html').render(
-        s=summary, name=name, picture=picture, mark=MARK,
+    return env.get_template('story.html').render(
+        s=summary, name=name, picture=picture, mark=MARK, clips=set(clips),
         month_names=['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
                      'October', 'November', 'December'],
         peak_month=max(range(12), key=lambda m: summary['months'][m]),
         peak_hour=max(range(24), key=lambda h: summary['hours'][h]),
         peak_weekday=['Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays', 'Sundays'][weekday]).strip()
+
+
+# -- the songs it plays -------------------------------------------------------------
+
+CLIP_SECONDS = 28
+
+
+def songs_to_play(summary: dict) -> Dict[str, str]:
+    """{slot: file} of the songs heard during the story: the most played ones,
+    and one by the artist of the year that isn't among them if there is one."""
+    files = [song['files'][0] for song in summary['top_songs'] if song['files']]
+    slots = dict(zip(('first', 'second', 'third'), files))
+    star = summary['top_artists'][0]['files']
+    if star:
+        slots['artist'] = next((file for file in star if file not in slots.values()), star[0])
+    return slots
+
+
+def cut_clip(source: str, seconds: float, target: str) -> bool:
+    """A stretch of a song from past its opening, faded in and out."""
+    start = max(0.0, min(seconds * 0.35, seconds - CLIP_SECONDS)) if seconds else 0.0
+    try:
+        subprocess.run(
+            ['ffmpeg', '-nostdin', '-loglevel', 'error', '-y', '-ss', f'{start:.2f}', '-t', str(CLIP_SECONDS), '-i', source,
+             '-map', '0:a:0', '-map_metadata', '-1', '-ac', '2', '-b:a', '112k',
+             '-af', f'afade=t=in:d=0.8,afade=t=out:st={CLIP_SECONDS - 2.5}:d=2.5', '-f', 'mp3', target + '.tmp'],
+            check=True, timeout=90)
+        os.replace(target + '.tmp', target)
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning(f"🎁 No clip of {os.path.basename(source)}: {exc}")
+        return False
+
+
+def _cut_clips(summary: dict, lengths: Dict[str, float]) -> Dict[str, str]:
+    """{slot: file name in the folder} of the clips, cut where missing."""
+    clips = {}
+    for slot, source in songs_to_play(summary).items():
+        name = hashlib.sha256(source.encode()).hexdigest()[:24] + '.mp3'
+        target = os.path.join(folder(), name)
+        os.makedirs(folder(), exist_ok=True)
+        if os.path.exists(target) or cut_clip(source, lengths.get(source, 0), target):
+            clips[slot] = name
+    return clips
 
 
 # -- the pages on disk -----------------------------------------------------------------
@@ -378,8 +426,8 @@ def _state_file() -> str:
 
 
 def load() -> Dict[str, Dict[str, dict]]:
-    """{year: {Plex user: their record: the page's key, when it was last drawn,
-    the year in short, and the message it was sent in}}"""
+    """{year: {Plex user: their record: their plex.tv account, when the page
+    was last drawn, its file and its songs', and whether they were told}}"""
     try:
         with open(_state_file(), encoding='utf-8') as fh:
             return json.load(fh)
@@ -402,39 +450,41 @@ def _update(year: int, user: str, **fields) -> dict:
     return record
 
 
-def page_file(key: str) -> str:
-    return os.path.join(folder(), f'{key}.html')
+def in_folder(name: str) -> str:
+    return os.path.join(folder(), os.path.basename(name))
 
 
-def cover_file(key: str) -> str:
-    """The picture shown with the message: the artist of the year."""
-    return os.path.join(folder(), f'{key}.jpg')
-
-
-def _save_cover(key: str, data: str) -> bool:
-    """Keep a picture the page carries as a file of its own."""
-    if not data.startswith('data:image/jpeg;base64,'):
-        return False
-    with open(cover_file(key), 'wb') as fh:
-        fh.write(base64.b64decode(data.split(',', 1)[1]))
-    return True
-
-
-def link(record: dict) -> str:
-    """The page's public address, or '' when pages aren't reached from outside."""
-    return f"{public_url()}/{record['key']}" if public_url() and record.get('key') else ''
+def of_account(account: int) -> Optional[dict]:
+    """The newest record of a plex.tv account, None for one that isn't a listener's."""
+    for _year, records in sorted(load().items(), reverse=True):
+        for record in records.values():
+            if record.get('account') == account:
+                return record
+    return None
 
 
 def mark_sent(year: int, user: str, sent: dict) -> None:
-    """Remember the message a listener's wrap-up is in, and what it shows."""
+    """Remember the message a listener was told in."""
     _update(year, user, sent=sent)
+
+
+def _plex_accounts(server, admin: str) -> Dict[str, int]:
+    """{name: plex.tv account id} of the server's owner and everyone it is shared with."""
+    owner = server.myPlexAccount()
+    ids = {}
+    for person in owner.users():
+        for name in (person.title, person.username):
+            if name:
+                ids[name.casefold()] = int(person.id)
+    ids[admin.casefold()] = int(owner.id)
+    return ids
 
 
 def refresh(year: int, listeners: Dict[str, str], admin: str, connect: Callable, now: datetime) -> Dict[str, dict]:
     """Draw the year's pages that are missing or a day old, for `listeners`
     ({Plex user: the name on their page}). `connect()` gives the admin's Plex
     connection and the music section. Returns every listener's record; one
-    without a key played too little for a wrap-up."""
+    without a page played too little for a wrap-up."""
     def due(user: str) -> bool:
         checked = records.get(user, {}).get('checked')
         return not checked or now - datetime.fromisoformat(checked) >= timedelta(hours=REDRAW_HOURS)
@@ -443,88 +493,21 @@ def refresh(year: int, listeners: Dict[str, str], admin: str, connect: Callable,
     waiting = [user for user in listeners if due(user)]
     if waiting:
         server, section = connect()
-        library, picture = Library(section), picture_reader(server)
+        library, picture, plex_ids = Library(section), picture_reader(server), _plex_accounts(server, admin)
         for user in waiting:
             accounts = taste.account_ids(server, user, user.casefold() == admin.casefold())
             plays = read_plays(server, section, accounts, year, library)
-            checked = now.isoformat(timespec='seconds')
+            fields = {'checked': now.isoformat(timespec='seconds'), 'plays': len(plays),
+                      'account': plex_ids.get(user.casefold())}
             if len(plays) < min_plays():
-                _update(year, user, checked=checked, plays=len(plays))
+                _update(year, user, **fields)
                 logger.info(f"🎁 {user}: {len(plays)} play(s) in {year}, too few for a wrap-up")
                 continue
             summary = summarise(plays, year, [(a, t) for a, t, _file in taste.requested_songs(user)])
-            key = records.get(user, {}).get('key') or secrets.token_urlsafe(24)
-            _write(page_file(key), render(summary, listeners[user], picture))
-            best = summary['top_artists']
-            _update(year, user, checked=checked, key=key, plays=len(plays), minutes=summary['minutes'],
-                    songs=summary['songs'], artists=summary['artists'], kind=summary['kind'],
-                    top_artists=[a['name'] for a in best],
-                    top_songs=[(t['name'], t['artist']) for t in summary['top_songs']],
-                    cover=_save_cover(key, picture(best[0]['picture'], 520)))
-            logger.info(f"🎁 {user}: {year} wrap-up drawn from {len(plays)} plays")
+            clips = _cut_clips(summary, {p.file: p.seconds for p in plays if p.file})
+            page = hashlib.sha256(f'{year}/{user}'.encode()).hexdigest()[:24] + '.html'
+            _write(in_folder(page), render(summary, listeners[user], picture, clips))
+            _update(year, user, page=page, clips=clips, **fields)
+            logger.info(f"🎁 {user}: {year} wrap-up drawn from {len(plays)} plays, with {len(clips)} song(s)")
     records = load().get(str(year), {})
     return {user: records[user] for user in listeners if user in records}
-
-
-# -- serving the pages --------------------------------------------------------------------
-
-class _Pages(BaseHTTPRequestHandler):
-    """A page for its exact name, nothing for anything else."""
-    server_version, sys_version, timeout = 'MusicAI', '', 15
-
-    def _answer(self, with_body: bool) -> None:
-        found = _KEY.match(self.path.split('?', 1)[0])
-        body = None
-        if found:
-            try:
-                with open(page_file(found.group(1)), 'rb') as fh:
-                    body = fh.read()
-            except OSError:
-                pass
-        status = 200 if body is not None else 404
-        body = body if body is not None else b'Not found'
-        self.send_response(status)
-        self.send_header('Content-Type', 'text/html; charset=utf-8' if status == 200 else 'text/plain')
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'private, no-cache')
-        self.send_header('X-Robots-Tag', 'noindex, nofollow')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Referrer-Policy', 'no-referrer')
-        self.send_header('Content-Security-Policy',
-                         "default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'")
-        self.end_headers()
-        if with_body:
-            self.wfile.write(body)
-
-    def do_GET(self):
-        self._answer(True)
-
-    def do_HEAD(self):
-        self._answer(False)
-
-    def log_message(self, *args):
-        pass
-
-
-def serve(address: str = '0.0.0.0', on_port: Optional[int] = None) -> ThreadingHTTPServer:
-    """Serve the pages from a thread of this process."""
-    httpd = ThreadingHTTPServer((address, port() if on_port is None else on_port), _Pages)
-    httpd.daemon_threads = True
-    threading.Thread(target=httpd.serve_forever, name='wrapped-pages', daemon=True).start()
-    return httpd
-
-
-def reachable(url: str) -> bool:
-    """Whether a page's public address leads to the page, so that no dead link
-    is shown. Asked directly, then through METADATA_PROXY: a site may refuse a
-    VPN's addresses."""
-    import requests
-    proxy = os.environ.get('METADATA_PROXY', '').strip()
-    for proxies in ({}, {'http': proxy, 'https': proxy}) if proxy else ({},):
-        try:
-            answer = requests.get(url, timeout=20, proxies=proxies)
-            if answer.status_code == 200 and MARK in answer.text[:2000]:
-                return True
-        except requests.RequestException as exc:
-            logger.debug(f"Wrap-up page not reached: {exc}")
-    return False

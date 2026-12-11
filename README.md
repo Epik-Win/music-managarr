@@ -52,9 +52,9 @@ going through a Mullvad VPN tunnel inside the container.
   picks it from a list (or "None of them match", which tries the next
   source). See
   [docs/discord.md](docs/discord.md).
-- **The year in music.** In December, everyone gets a wrap-up of their own
-  year of listening in their Discord thread: minutes, favourite artists, songs
-  and albums, and the year month by month. See
+- **The year in music.** Sign in with Plex on MusicAI's own site and watch
+  your year of listening as a full-screen story, with your songs playing. In
+  December the bot sends everyone there. See
   [docs/discord.md](docs/discord.md#the-year-in-music).
 - **Metadata that gets fixed.** Drop a mistagged song in a Plex playlist
   called *Fix Metadata* and it is fingerprinted (or identified by its sung
@@ -252,7 +252,7 @@ python3 album_artist_merger.py [--pass lidarr|songs|plex|…] [--artist NAME] [-
 | `downloader.py`, `downloader_manager.py` | The download pipeline, `LidarrClient`, the VPN; the shared download lock and Deezer login state. |
 | `metadata_proxy.py`, `library_owner.py` | Metadata lookups outside the VPN (downloads stay in it); library files handed to the library's owner. |
 | `discord_bot.py`, `link_extractor.py`, `admin_notify.py` | The bot; links → tracks; private notices for the admin. |
-| `wrapped.py` | The year in music: each listener's wrap-up, sent in December. |
+| `wrapped.py`, `wrapped_site.py`, `wrapped_web/` | The year in music: each listener's story, and the site it is seen on. |
 | `fix_metadata_daemon.py`, `fix_metadata.py`, `metadata_repair.py`, `manual_fix.py` | Daily metadata work. |
 | `debug_issues.py` | Manual Fix songs reported to Debugarr; the fixes its local AI or the admin sends back, applied. |
 | `audio_id.py`, `lyrics_id.py`, `lyrics_files.py`, `lyrics_sync.py` | Fingerprinting (AcoustID, ACRCloud, audd, Shazam), identification by lyrics, lyrics files, synced lyrics lined up with the singing. |
