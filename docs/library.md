@@ -72,25 +72,24 @@ requests), 0 for a song they dislike. A song skipped and never played to the
 end is judged 0; a database whose cycle hasn't stored judgments yet is judged
 from Plex's counts and ratings alone.
 
-**Reviewed, once per full pass.** A pass is one download cycle for every
-user in turn (`SCAN_INTERVAL`). When the last user's cycle is done, the
-manager runs `library_review.py` (`--when end`), when every user's scores
-are fresh:
+**Reviewed after the night's cycles.** On a night some users get a download
+cycle (the nightly check, see the [README](../README.md)), the manager runs
+`library_review.py` (`--when end`) once the last of them is done, when their
+scores are fresh:
 
 1. **Graduation.** A probationary song judged `GRADUATION_SCORE` (0.55) or
    more by a listener (or rated 4★) leaves probation: it stays for good.
-2. **End of probation.** A probationary song that has been in the library
-   for a whole pass (downloaded before the pass that just ran), that someone
-   has heard, and that every listener judges below the **probation bar** is
-   deleted. The bar follows the free space:
+2. **End of probation.** A probationary song that has been on probation for
+   `PROBATION_DAYS` (30), that someone has heard, and that every listener
+   judges below the **probation bar** is deleted. The bar follows the free space:
    with `DISK_PLENTY_GB` (100) or more free it is `PROBATION_DELETE_SCORE`
    (0.15), so only songs nobody took to are deleted; as free space falls to
    `DISK_LOW_GB` (10) it rises evenly to `PROBATION_DELETE_SCORE_LOW` (0.45),
    so a filling disk keeps only the probationary songs people play (at 55 GB
-   free it is 0.30). It never goes above `GRADUATION_SCORE`. A song from
-   the pass that just ran waits for the next review, so everyone gets a full
-   cycle to listen to it (each user's "Trending Now for You" and "You Might
-   Like" playlists hold that cycle's new songs).
+   free it is 0.30). It never goes above `GRADUATION_SCORE`. A younger song
+   waits, so everyone has `PROBATION_DAYS` to listen to it (each user's
+   "Trending Now for You" and "You Might Like" playlists hold their last
+   cycle's new songs).
 3. **Disk space.** When free space is below `DISK_LOW_GB` (10), songs are
    deleted until `DISK_TARGET_GB` (20) is free, at most `DISK_DELETE_MAX`
    (250) per review:
@@ -99,8 +98,8 @@ are fresh:
      heard), where a probationary song's counts `PROBATION_PENALTY` (0.3)
      lower, so it goes before a permanent song judged the same.
 
-   The review also runs when a pass starts (`--when start`), for disk space
-   only, so a full disk is cleared before new downloads.
+   The review also runs before the night's cycles (`--when start`), for disk
+   space only, so a full disk is cleared before new downloads.
 
 **Soon to go.** A song two users have rated one star or less goes on the
 soon-to-go list. It stays playable and is deleted first when disk space runs
@@ -137,7 +136,7 @@ blacklist: an explicit request wins over an earlier deletion.
 **Never deleted** by the review: files of albums Lidarr monitors (Lidarr
 would download them again — they leave probation instead), songs scoring
 `GRADUATION_SCORE` or more, songs Plex has not scanned yet, and songs added
-during the pass in progress. Nothing is deleted while `ENABLE_AUTO_DELETE`
+since the night's cycles began. Nothing is deleted while `ENABLE_AUTO_DELETE`
 is off or while Lidarr can't be asked which songs it keeps.
 
 **Deleting** removes the song with its lyrics files, an album folder left
@@ -156,7 +155,8 @@ docker exec -w /app musicaio python3 library_review.py --when end --dry-run
 | Variable | Default | Description |
 |---|---|---|
 | `GRADUATION_SCORE` | `0.55` | Best score at which a probationary song stays for good; songs at or above it are never deleted for space. |
-| `PROBATION_DELETE_SCORE` | `0.15` | The probation bar with plenty of free space: below it after a whole pass, a probationary song is deleted. |
+| `PROBATION_DELETE_SCORE` | `0.15` | The probation bar with plenty of free space: below it after `PROBATION_DAYS`, a probationary song is deleted. |
+| `PROBATION_DAYS` | `30` | Days on probation before a song's score can get it deleted. |
 | `PROBATION_DELETE_SCORE_LOW` | `0.45` | The probation bar at `DISK_LOW_GB` free or less. |
 | `DISK_PLENTY_GB` | `100` | Free space from which the probation bar is at its lowest; below it the bar rises evenly towards `PROBATION_DELETE_SCORE_LOW`. |
 | `PROBATION_PENALTY` | `0.3` | Subtracted from a probationary song's score when choosing what to delete for space. |

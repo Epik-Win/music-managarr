@@ -118,7 +118,7 @@ def test_a_reported_move_carries_the_state_and_the_lyrics(library):
     assert target.with_suffix('.lrc').read_text() == '[00:01.00] la'
 
 
-# -- the per-pass library review ------------------------------------------------
+# -- the library review after a night's cycles -------------------------------------
 
 @pytest.fixture
 def review_env(library, tmp_path, monkeypatch):
@@ -139,7 +139,7 @@ def review_env(library, tmp_path, monkeypatch):
         conn.close()
     monkeypatch.setattr(library_review, 'DATA_DIR', str(data))
     monkeypatch.setattr(library_review, 'lidarr_kept_paths', lambda: set())
-    monkeypatch.setattr(library_review, 'pass_started', lambda: time.time() - 3600)
+    monkeypatch.setattr(library_review, 'night_started', lambda: time.time() - 3600)
     monkeypatch.setattr(library_review, 'free_gb', lambda path: 100.0)
     tracks = {}
 
@@ -179,9 +179,9 @@ def test_a_probationary_song_any_user_loves_graduates(review_env):
     assert library_state.state_of(loved) is None and os.path.exists(loved)
 
 
-def test_probation_ends_after_a_whole_pass(review_env):
-    """A song from an earlier pass its listeners judge low goes; one from the
-    pass that just ran waits for the next review."""
+def test_probation_ends_after_probation_days(review_env):
+    """A song on probation for PROBATION_DAYS its listeners judge low goes;
+    younger ones, judged as low, wait."""
     review, section, add, data = review_env
     judged_low = add('A/B/judged_low.mp3', scores=(0.0, 0.05), probation_since=time.time() - 40 * 86400,
                      skips=(0, 4))
@@ -189,11 +189,14 @@ def test_probation_ends_after_a_whole_pass(review_env):
     played = add('A/B/played.mp3', scores=(0.3, 0.0), probation_since=time.time() - 40 * 86400)
     fresh = add('A/C/fresh.mp3', scores=(0.0,), probation_since=time.time() - 60, added=time.time() - 60,
                 skips=(1,))
+    three_weeks = add('A/C/three_weeks.mp3', scores=(0.0, 0.05), probation_since=time.time() - 21 * 86400,
+                      skips=(0, 4))
     review.review(section, 'end')
     assert not os.path.exists(judged_low) and not os.path.exists(Path(judged_low).with_suffix('.lrc'))
     assert _blacklisted(data, 'ann') == ['judged_low'] and _blacklisted(data, 'bob') == ['judged_low']
     assert library_state.state_of(played) == library_state.PROBATION
     assert library_state.state_of(fresh) == library_state.PROBATION and os.path.exists(fresh)
+    assert library_state.state_of(three_weeks) == library_state.PROBATION and os.path.exists(three_weeks)
 
 
 def test_a_song_nobody_played_skipped_or_rated_is_not_judged(review_env, monkeypatch):
@@ -253,7 +256,7 @@ def test_a_listeners_judgment():
     assert review.judgment(0.2, 1, 0, 8, 1) == review.GRADUATION_SCORE  # 4★
 
 
-def test_the_pass_start_review_never_ends_probation(review_env):
+def test_the_review_before_the_nights_downloads_never_ends_probation(review_env):
     review, section, add, _data = review_env
     unplayed = add('A/B/unplayed.mp3', scores=(0.0,), probation_since=time.time() - 40 * 86400)
     review.review(section, 'start')
@@ -266,7 +269,7 @@ def test_low_disk_deletes_soon_to_go_first_then_probation_before_permanent(revie
     monkeypatch.setattr(review, 'DISK_TARGET_GB', 5.0 + 11 / 1024 ** 3)       # three 5-byte songs' worth
     disliked = add('A/B/disliked.mp3', scores=(0.4,))
     library_state.mark(disliked, library_state.SOON_TO_GO)
-    # On probation since this pass began: the probation bar leaves it to the disk-space order.
+    # On probation since tonight's cycles began: the probation bar leaves it to the disk-space order.
     trial = add('A/B/trial.mp3', scores=(0.3,), probation_since=time.time() - 60)
     permanent_low = add('A/B/permanent.mp3', scores=(0.1,))
     permanent_ok = add('A/B/kept.mp3', scores=(0.45,))

@@ -467,24 +467,40 @@ def test_initial_schedule_survives_restart_and_resumes(tmp_path, monkeypatch):
     import entrypoint
     monkeypatch.setenv('DATA_DIR', str(tmp_path))
     monkeypatch.setenv('CYCLE_ON_STARTUP', 'false')
+    monkeypatch.delenv('CYCLE_HOUR', raising=False)
     manager = entrypoint.MultiUserManager()
 
-    # First start: the due time is fixed on disk, not just in memory.
-    due_at, done = manager._initial_schedule(3600)
-    assert done == [] and due_at > cycle_schedule.now()
-    # Restart before it is due: same due time, no new cycle.
-    assert manager._initial_schedule(3600) == (due_at, [])
+    # First start: the next nightly check is fixed on disk, not just in memory.
+    due_at, resume = manager._initial_schedule()
+    assert resume == [] and due_at > cycle_schedule.now()
+    assert due_at.astimezone().hour == 4 and cycle_schedule.next_check() == due_at
+    # Restart before it is due: same check, no cycle.
+    assert manager._initial_schedule() == (due_at, [])
 
-    # Restart in the middle of a pass: resume with the remaining users.
-    cycle_schedule.begin_pass()
-    cycle_schedule.mark_user_done('alice')
-    resume_at, done = manager._initial_schedule(3600)
-    assert done == ['alice'] and resume_at <= cycle_schedule.now()
+    # Restart in the middle of a night: carry on with the listeners still due.
+    cycle_schedule.begin_night(['alice', 'bob'])
+    cycle_schedule.mark_cycle('alice')
+    resume_at, resume = manager._initial_schedule()
+    assert resume == ['bob'] and resume_at <= cycle_schedule.now()
 
-    # After the pass finishes, the next one is a full interval away.
-    cycle_schedule.finish_pass(3600)
-    due_at, done = manager._initial_schedule(3600)
-    assert done == [] and due_at > cycle_schedule.now()
+    # After the night, the stored next check holds.
+    cycle_schedule.finish_night()
+    assert manager._initial_schedule() == (due_at, [])
+
+
+def test_a_check_missed_by_hours_waits_for_the_next_night(tmp_path, monkeypatch):
+    import cycle_schedule
+    import entrypoint
+    from datetime import timedelta
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('CYCLE_ON_STARTUP', 'false')
+    manager = entrypoint.MultiUserManager()
+    cycle_schedule.set_next_check(cycle_schedule.now() - timedelta(hours=1), 5, 'quietest')
+    due_at, _ = manager._initial_schedule()
+    assert due_at <= cycle_schedule.now()                      # within the quiet hours: check now
+    cycle_schedule.set_next_check(cycle_schedule.now() - timedelta(hours=10), 5, 'quietest')
+    due_at, _ = manager._initial_schedule()
+    assert due_at > cycle_schedule.now() and due_at.astimezone().hour == 5
 
 
 def test_initial_schedule_runs_immediately_when_startup_cycles_enabled(tmp_path, monkeypatch):
@@ -493,5 +509,59 @@ def test_initial_schedule_runs_immediately_when_startup_cycles_enabled(tmp_path,
     monkeypatch.setenv('DATA_DIR', str(tmp_path))
     monkeypatch.setenv('CYCLE_ON_STARTUP', 'true')
     manager = entrypoint.MultiUserManager()
-    due_at, done = manager._initial_schedule(3600)
-    assert done == [] and due_at <= cycle_schedule.now()
+    due_at, resume = manager._initial_schedule()
+    assert resume == [] and due_at <= cycle_schedule.now()
+
+
+def _night_manager(tmp_path, monkeypatch, decisions):
+    import cycle_activity
+    import entrypoint
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    monkeypatch.delenv('CYCLE_HOUR', raising=False)
+    manager = entrypoint.MultiUserManager()
+    plan = [{'index': i, 'user_name': n, 'plex_username': n, 'is_admin': i == 0} for i, n in enumerate(decisions)]
+    ran = []
+    monkeypatch.setattr(manager, 'refresh_users_from_mapping', lambda: False)
+    monkeypatch.setattr(manager, 'build_worker_plan', lambda: plan)
+    monkeypatch.setattr(manager, 'run_user_cycle', lambda i: ran.append(plan[i]['plex_username']) or 0)
+    monkeypatch.setattr(manager, 'run_library_review', lambda when: ran.append(f'review {when}'))
+    made = {n: cycle_activity.Decision(run, 'why', 50 if run else 3, 9, 4.0, 8.0) for n, run in decisions.items()}
+    monkeypatch.setattr(manager, 'nightly_check', lambda plan: (made, []))
+    return manager, ran
+
+
+def test_a_night_runs_only_the_cycles_worth_it_and_reviews_after_them(tmp_path, monkeypatch):
+    import cycle_schedule
+    manager, ran = _night_manager(tmp_path, monkeypatch, {'alice': True, 'bob': False, 'carol': True})
+    next_check = manager.run_night(cycle_schedule.now())
+    assert ran == ['review start', 'alice', 'carol', 'review end']
+    data = cycle_schedule.load()
+    assert not cycle_schedule.night_in_progress(data) and data['night']['done'] == ['alice', 'carol']
+    assert cycle_schedule.last_cycle('alice') and cycle_schedule.last_cycle('bob') is None
+    assert next_check > cycle_schedule.now() and cycle_schedule.next_check() == next_check
+
+
+def test_a_night_with_nobody_due_downloads_and_deletes_nothing(tmp_path, monkeypatch):
+    import cycle_schedule
+    manager, ran = _night_manager(tmp_path, monkeypatch, {'alice': False, 'bob': False})
+    manager.run_night(cycle_schedule.now())
+    assert ran == []
+
+
+def test_an_interrupted_night_carries_on_without_checking_again(tmp_path, monkeypatch):
+    import cycle_schedule
+    manager, ran = _night_manager(tmp_path, monkeypatch, {'alice': True, 'bob': True})
+    monkeypatch.setattr(manager, 'nightly_check', lambda plan: (_ for _ in ()).throw(AssertionError('checked')))
+    cycle_schedule.begin_night(['alice', 'bob'])
+    cycle_schedule.mark_cycle('alice')
+    manager.run_night(cycle_schedule.now(), ['bob'])
+    assert ran == ['bob', 'review end'] and cycle_schedule.load()['night']['done'] == ['alice', 'bob']
+
+
+def test_when_plex_cannot_be_asked_the_check_is_tried_again_soon(tmp_path, monkeypatch):
+    import cycle_schedule
+    manager, ran = _night_manager(tmp_path, monkeypatch, {'alice': True})
+    monkeypatch.setattr(manager, 'nightly_check', lambda plan: (None, []))
+    started = cycle_schedule.now()
+    retry = manager.run_night(started)
+    assert ran == [] and 14 * 60 < (retry - started).total_seconds() <= 15 * 60 + 5

@@ -29,12 +29,14 @@ The channel keeps two bot messages pinned at its bottom:
   signing in again (the local AI with `ARL_AUTO_LOGIN`, otherwise the admin),
   and that requests sent meanwhile download by themselves
   ([downloads.md](downloads.md#deezer-login-arl)). Every user has a line:
-  running (with its stage and the songs so far), waiting for their turn in
-  the pass, finished (the new songs, by source: requests, your taste,
+  running (with its stage and the songs so far), waiting for their turn
+  tonight, finished (the new songs, by source: requests, your taste,
   trending, top artists, popular playlists, album completion), stopped on an
-  error, or skipped (and why). Then the library (songs, on probation, soon to
-  go; counted every hour), the pass (started, or finished and how long it
-  took) and the next cycle. A cycle's errors (a chart that couldn't be read)
+  error, or skipped (and why), and what the last nightly check said about
+  them (a cycle tonight, or not yet and why: "12 of 40 plays since the last
+  cycle", "no plays in the last 3 days"). Then the library (songs, on
+  probation, soon to go; counted every hour) and tonight's cycles while they
+  run, otherwise when the next check is. A cycle's errors (a chart that couldn't be read)
   show at its foot for five minutes each.
 
 Each user's cycle writes its stage and result to files of its own

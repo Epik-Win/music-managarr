@@ -1,7 +1,7 @@
 """Delete tracks the admin rates exactly one star, as soon as they do it.
 
-The main per-user cycle (every SCAN_INTERVAL) puts a song on the soon-to-go
-list once two users have rated it one star. The admin's one-star rating is a
+A listener's download cycle puts a song on the soon-to-go list once
+two users have rated it one star. The admin's one-star rating is a
 stronger signal: it means "get this out of the library now". This process
 polls Plex as the admin every ONE_STAR_POLL_SECONDS and, for every *track*
 with userRating == 2.0 (Plex stores stars ×2, so exactly one star; 0.5 stars

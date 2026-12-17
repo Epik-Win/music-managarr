@@ -32,11 +32,14 @@ def data(tmp_path, monkeypatch):
     return tmp_path
 
 
-def finished_pass(hours_ago=2.0, took_minutes=60):
+def finished_night(hours_ago=2.0, took_minutes=60, checks=None):
     end = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
-    cycle_schedule.save({'started': (end - timedelta(minutes=took_minutes)).isoformat(),
-                         'completed': end.isoformat(), 'next_due': (end + timedelta(days=30)).isoformat(),
-                         'users_done': []})
+    cycle_schedule.save({
+        'next_check': (end + timedelta(days=1)).isoformat(), 'hour': 5,
+        'night': {'started': (end - timedelta(minutes=took_minutes)).isoformat(), 'finished': end.isoformat(),
+                  'due': [n for n, c in (checks or {}).items() if c.get('run')], 'done': []},
+        'users': {n: dict(c, checked=(end - timedelta(minutes=took_minutes)).isoformat())
+                  for n, c in (checks or {}).items()}})
 
 
 def text_of(embed):
@@ -118,24 +121,19 @@ def test_a_cycle_reports_its_stage_and_songs_so_far_through_its_own_file(data, m
 
 # -- the status message --------------------------------------------------------------
 
-def test_a_finished_pass_shows_everyone_with_their_songs_by_source(data):
-    finished_pass()
+def test_after_a_night_everyone_shows_their_songs_and_what_the_check_said(data):
+    finished_night(checks={
+        'alice': {'run': True, 'reason': 'busy lately (30 plays in the last 3 days, usually 12); 64 plays since the last cycle'},
+        'bob': {'run': True, 'reason': 'busy lately'},
+        'carol': {'run': False, 'reason': '12 of 40 plays since the last cycle'}})
     now = datetime.now(timezone.utc)
     cycle_status.write_complete('alice', now - timedelta(hours=3),
                                 {'similar_tracks': 6, 'trending': 10, 'user_playlists': 2},
                                 {'songs': 12345, 'probation': 210, 'soon_to_go': 15})
     cycle_status.write_complete('bob', now - timedelta(hours=3), {})
-    cycle_status.write_skipped('carol', 'No Plex listening activity in the last 30 days')
-    # Records written now are after the pass ended; place them inside it.
-    for user, kind, key in (('alice', 'complete', 'end_time'), ('bob', 'complete', 'end_time'),
-                            ('carol', 'skipped', 'timestamp')):
-        path = cycle_status.path(kind, user, str(data))
-        record = json.load(open(path))
-        record[key] = (now - timedelta(hours=2, minutes=30)).isoformat()
-        json.dump(record, open(path, 'w'))
 
     embed = discord_bot._build_cycle_status_embed()
-    assert embed.title == '✅ Download cycle complete'
+    assert embed.title == '✅ Download cycles'
     assert embed.color == discord_bot.discord.Color.green()
     assert embed.footer.text == 'Music AI | Download Cycle Status'
     assert '🟢 **Deezer** is signed in' in embed.description
@@ -145,22 +143,23 @@ def test_a_finished_pass_shows_everyone_with_their_songs_by_source(data):
     assert '**18 new songs**' in alice.value
     assert '🎯 Your taste **6**' in alice.value and '📈 Trending **10**' in alice.value
     assert '🎧 Popular playlists **2**' in alice.value and 'Album completion' not in alice.value
+    assert '🎶 Picked for a cycle' in alice.value and '64 plays since the last cycle' in alice.value
     assert 'Nothing new this time' in field(embed, '✅ bob').value
-    assert 'No Plex listening activity' in field(embed, '💤 carol').value
+    carol = field(embed, '➖ carol').value
+    assert 'No cycle yet' in carol and '💤 Not yet: 12 of 40 plays since the last cycle' in carol
 
     assert '**12,345** songs' in field(embed, '📚 Library').value
     assert '**210** on probation' in field(embed, '📚 Library').value
-    last = field(embed, '🕒 Last pass').value
-    assert '**18 new songs**' in last and 'Took 1 h' in last
-    assert 'Every 30 days' in field(embed, '🗓️ Next cycle').value
+    nxt = field(embed, '🗓️ Next check').value
+    assert 'quietest hour' in nxt and 'listened a lot lately' in nxt
+    assert not any('Tonight' in f.name for f in embed.fields)
 
 
-def test_a_pass_total_is_left_out_while_a_listeners_result_is_unknown(data):
-    finished_pass(hours_ago=0)
+def test_a_listener_never_checked_shows_no_cycle_yet(data):
+    finished_night(hours_ago=0)
     cycle_status.write_complete('alice', None, {'trending': 4})
-    last = field(discord_bot._build_cycle_status_embed(), '🕒 Last pass').value
-    assert 'Finished' in last and 'new song' not in last
-    assert 'this fills in after the next cycle' in field(discord_bot._build_cycle_status_embed(), '➖ bob').value
+    bob = field(discord_bot._build_cycle_status_embed(), '➖ bob').value
+    assert bob == 'No cycle yet'
 
 
 def test_the_library_is_counted_live_in_a_worker_thread(data, tmp_path, monkeypatch):
@@ -182,8 +181,8 @@ def test_the_library_is_counted_live_in_a_worker_thread(data, tmp_path, monkeypa
     assert '**2** songs' in library and '**1** on probation' in library
 
 
-def test_during_a_pass_the_running_cycle_shows_its_stage_and_the_rest_wait(data):
-    cycle_schedule.begin_pass()
+def test_during_the_night_the_running_cycle_shows_its_stage_and_the_due_ones_wait(data):
+    cycle_schedule.begin_night(['alice', 'bob'])
     cycle_status.write_running('alice', datetime.now(timezone.utc), ['Music'])
     cycle_status.update_running('alice', 'Trending', 'Downloading trending music', 4)
     old = cycle_status.path(cycle_status.COMPLETE, 'bob', str(data))
@@ -197,12 +196,19 @@ def test_during_a_pass_the_running_cycle_shows_its_stage_and_the_rest_wait(data)
     running = field(embed, '⏳ alice').value
     assert '**Trending** · Downloading trending music' in running and '**4 new songs** so far' in running
     bob = field(embed, '🕒 bob').value
-    assert 'Waiting for its turn' in bob and 'Last cycle: 7 new songs' in bob
-    assert 'Waiting for its turn' in field(embed, '🕒 carol').value
-    assert '**0** of **3** listeners done' in field(embed, '🕒 This pass').value
+    assert 'Waiting for its turn tonight' in bob and 'Last cycle: 7 new songs' in bob
+    assert 'No cycle yet' in field(embed, '➖ carol').value          # not due tonight
+    assert '**2** listeners still to go' in field(embed, '🌙 Tonight').value
     assert not any(f.name.startswith('🗓️') for f in embed.fields)
     # Running listeners come first.
     assert embed.fields[0].name.startswith('⏳')
+
+    cycle_schedule.mark_cycle('bob')
+    cycle_status.remove_running('alice')
+    cycle_status.write_complete('alice', None, {'trending': 4})
+    cycle_schedule.mark_cycle('alice')
+    cycle_schedule.finish_night()
+    assert not discord_bot._cycle_view()['in_progress']
 
 
 def test_deezer_paused_line_names_who_is_renewing_the_sign_in(data, monkeypatch):
@@ -290,7 +296,7 @@ def channel(data, monkeypatch):
     async def requests_channel():
         return chan
     monkeypatch.setattr(discord_bot, '_requests_channel', requests_channel)
-    finished_pass()
+    finished_night()
     return chan
 
 
@@ -333,7 +339,7 @@ def test_a_restart_edits_the_pair_in_place_even_with_a_post_below_it(channel, mo
 def test_a_cycle_starting_moves_the_pair_below_newer_posts(channel):
     refresh()
     channel.messages.insert(0, Msg(channel))
-    cycle_schedule.begin_pass()
+    cycle_schedule.begin_night(['alice'])
     cycle_status.write_running('alice', datetime.now(timezone.utc), ['Music'])
     refresh()
     assert channel.shown() == ['Music AI | Download Cycle Status', 'Music AI | Playlist Guide', 'other']

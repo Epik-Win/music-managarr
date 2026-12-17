@@ -1,19 +1,32 @@
-"""Persisted schedule for the full multi-user download cycle.
+"""Persisted state of the nightly download check (cycle_activity.py).
 
-The timer is kept on disk rather than in memory so a container restart
-(deploy, network change, crash) neither restarts the countdown nor, with
-CYCLE_ON_STARTUP=true, starts a whole new pass. It lives in
-`DATA_DIR/cycle_schedule.json`:
+Kept in `DATA_DIR/cycle_schedule.json`, so a restart (deploy, network change,
+crash) neither moves the next check nor forgets when each listener last had a
+cycle:
 
     {
-      "next_due":  "<iso>",   # when the next full pass may start
-      "started":   "<iso>",   # start of the pass in progress (or last pass)
-      "completed": "<iso>",   # end of the last full pass; null while running
-      "users_done": [...]     # users finished in the pass in progress
+      "next_check": "<iso>",       # when the next nightly check runs
+      "hour": 5,                   # the hour it runs at, and why
+      "hour_reason": "...",
+      "night": {                   # the last night's run
+        "started": "<iso>",
+        "finished": "<iso>",       # null while it runs
+        "due": [...],              # listeners whose cycle is worth it tonight
+        "done": [...]              # of those, the ones whose cycle finished
+      },
+      "users": {
+        "<listener>": {
+          "last_cycle": "<iso>",   # end of their last finished cycle
+          "checked": "<iso>",      # their last check, and its outcome:
+          "run": true, "reason": "...", "plays_since": 52, "recent": 20,
+          "usual": 9.5, "days_since": 8.0
+        }
+      }
     }
 
-A restart mid-pass resumes with the users that have not finished; a restart
-between passes just keeps waiting for `next_due`.
+A restart while a night's cycles run resumes with the listeners still due,
+unless the night started more than RESUME_HOURS ago: then they are checked
+again the next night.
 """
 import json
 import logging
@@ -22,6 +35,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 logger = logging.getLogger('musicai.app')
+
+RESUME_HOURS = 12
 
 
 def schedule_path() -> str:
@@ -33,7 +48,7 @@ def _parse(value: Optional[str]) -> Optional[datetime]:
         return None
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+    except (TypeError, ValueError):
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
@@ -65,54 +80,90 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def next_due(data: Optional[Dict] = None) -> Optional[datetime]:
-    return _parse((data if data is not None else load()).get('next_due'))
+# -- the next check ---------------------------------------------------------------------
+
+def next_check(data: Optional[Dict] = None) -> Optional[datetime]:
+    return _parse((data if data is not None else load()).get('next_check'))
 
 
-def pass_in_progress(data: Dict) -> bool:
-    """True when a pass started and never recorded its completion."""
-    started, completed = _parse(data.get('started')), _parse(data.get('completed'))
-    return started is not None and (completed is None or completed < started)
-
-
-def users_done(data: Dict) -> List[str]:
-    done = data.get('users_done')
-    return [str(u) for u in done] if isinstance(done, list) else []
-
-
-def begin_pass() -> Dict:
+def set_next_check(when: datetime, hour: int, why: str) -> Dict:
     data = load()
-    data.update({'started': now().isoformat(), 'completed': None, 'users_done': []})
+    data.update({'next_check': when.astimezone(timezone.utc).isoformat(), 'hour': hour, 'hour_reason': why})
     save(data)
     return data
 
 
-def mark_user_done(user: str) -> Dict:
+# -- each listener ----------------------------------------------------------------------
+
+def user(name: str, data: Optional[Dict] = None) -> Dict:
+    entry = ((data if data is not None else load()).get('users') or {}).get(name)
+    return entry if isinstance(entry, dict) else {}
+
+
+def last_cycle(name: str, data: Optional[Dict] = None) -> Optional[datetime]:
+    """End of the listener's last finished cycle. With no record of their
+    own, the end of the last pass in which every listener had a cycle
+    ('completed') counts."""
+    data = data if data is not None else load()
+    return _parse(user(name, data).get('last_cycle')) or _parse(data.get('completed'))
+
+
+def record_check(name: str, decision: Dict, when: Optional[datetime] = None) -> Dict:
     data = load()
-    done = users_done(data)
-    if user not in done:
-        done.append(user)
-    data['users_done'] = done
+    users = data.setdefault('users', {})
+    entry = users.setdefault(name, {})
+    entry.update(decision)
+    entry['checked'] = (when or now()).isoformat()
     save(data)
     return data
 
 
-def finish_pass(scan_interval_seconds: int) -> Dict:
+def mark_cycle(name: str, when: Optional[datetime] = None) -> Dict:
     data = load()
-    finished = now()
-    data.update({
-        'completed': finished.isoformat(),
-        'next_due': (finished + timedelta(seconds=scan_interval_seconds)).isoformat(),
-        'users_done': [],
-    })
+    data.setdefault('users', {}).setdefault(name, {})['last_cycle'] = (when or now()).isoformat()
+    night = data.get('night') or {}
+    if name in (night.get('due') or []) and name not in (night.get('done') or []):
+        night.setdefault('done', []).append(name)
     save(data)
     return data
 
 
-def defer_first_pass(scan_interval_seconds: int) -> Dict:
-    """First start with CYCLE_ON_STARTUP=false: fix the first due time so
-    later restarts do not push it further out."""
+# -- the night's run --------------------------------------------------------------------
+
+def begin_night(due: List[str]) -> Dict:
     data = load()
-    data['next_due'] = (now() + timedelta(seconds=scan_interval_seconds)).isoformat()
+    data['night'] = {'started': now().isoformat(), 'finished': None, 'due': list(due), 'done': []}
     save(data)
     return data
+
+
+def finish_night() -> Dict:
+    data = load()
+    night = data.get('night') or {}
+    night['finished'] = now().isoformat()
+    data['night'] = night
+    save(data)
+    return data
+
+
+def night_started(data: Optional[Dict] = None) -> Optional[datetime]:
+    return _parse(((data if data is not None else load()).get('night') or {}).get('started'))
+
+
+def night_in_progress(data: Dict) -> bool:
+    """True when a night's run started and never recorded its end."""
+    night = data.get('night') or {}
+    return bool(night.get('started')) and not night.get('finished')
+
+
+def still_due(data: Dict) -> List[str]:
+    """Listeners of an interrupted night whose cycle hasn't finished, if the
+    night is recent enough to carry on with."""
+    if not night_in_progress(data):
+        return []
+    started = night_started(data)
+    if started is None or now() - started > timedelta(hours=RESUME_HOURS):
+        return []
+    night = data.get('night') or {}
+    done = set(night.get('done') or [])
+    return [n for n in (night.get('due') or []) if n not in done]

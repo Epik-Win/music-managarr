@@ -22,14 +22,19 @@ in `.env` (see `.env.example`); `docker-compose.example.yml` passes them in.
 | `DISCORD_TO_PLEX_MAPPING_ADMIN` | first entry | Which mapping entry is the admin: `discord_handle:plex_username`, or one name. |
 | `PLEX_MUSIC_SECTIONS` | `Music` | Name of the Plex music library. |
 | `PLEX_SERVER_NAME` | — | Only when the account has several servers. |
-| `USER_ACTIVITY_WINDOW_DAYS` | `30` | A user with no play in this window gets no cycle. |
+| `USER_ACTIVITY_WINDOW_DAYS` | `30` | A cycle started for a user with no play in this window is skipped. |
 
 ## Cycle
 
 | Variable | Default | Description |
 |---|---|---|
-| `SCAN_INTERVAL` | `604800` | Seconds between passes (a week). |
-| `CYCLE_ON_STARTUP` | `true` | Start the first pass right away when no schedule exists yet. |
+| `CYCLE_MIN_DAYS` | `7` | Days at least between two cycles of a user. |
+| `CYCLE_MIN_PLAYS` | `40` | Plays since a user's last cycle before another is worth it (every play counts, skipped ones too). |
+| `CYCLE_RECENT_DAYS` | `3` | "Busy lately": plays in these last days, compared with what the user usually plays in as many days. |
+| `CYCLE_USUAL_DAYS` | `56` | Days that "usually" is measured over, and the quietest hour is found from. |
+| `CYCLE_QUIET_HOURS` | `3` | Length of the quiet stretch the nightly check starts. |
+| `CYCLE_HOUR` | — | Fixes the nightly check's hour (0-23) instead of the quietest one. |
+| `CYCLE_ON_STARTUP` | `true` | Run the nightly check right away when none is on record yet. |
 | `CYCLE_STAGGER_SECONDS` | `30` | Pause between users' cycles. |
 | `PREFERENCE_CONFIDENCE_THRESHOLD` | `0.95` | Taste confidence a user needs before automatic downloads. |
 | `MIN_TRACKS_FOR_CONFIDENCE` | `50` | Played or rated tracks needed for a confidence value. |
@@ -69,7 +74,8 @@ See [library.md](library.md).
 | Variable | Default | Description |
 |---|---|---|
 | `GRADUATION_SCORE` | `0.55` | Score at which a probationary song stays for good. |
-| `PROBATION_DELETE_SCORE` / `PROBATION_DELETE_SCORE_LOW` | `0.15` / `0.45` | The probation bar with `DISK_PLENTY_GB` or more free / at `DISK_LOW_GB`: below it after a whole pass, a probationary song is deleted. |
+| `PROBATION_DELETE_SCORE` / `PROBATION_DELETE_SCORE_LOW` | `0.15` / `0.45` | The probation bar with `DISK_PLENTY_GB` or more free / at `DISK_LOW_GB`: below it after `PROBATION_DAYS`, a probationary song is deleted. |
+| `PROBATION_DAYS` | `30` | Days a song spends on probation before its score can get it deleted. |
 | `DISK_PLENTY_GB` | `100` | Free space from which the probation bar is at its lowest. |
 | `PROBATION_PENALTY` | `0.3` | Lowers a probationary song's score when choosing what to delete for space. |
 | `DISK_LOW_GB` / `DISK_TARGET_GB` | `10` / `20` | Free space that starts / ends deleting for space. |

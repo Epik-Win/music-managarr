@@ -47,8 +47,9 @@ services:
       - AI_PLAYLIST_API_KEY=${AI_PLAYLIST_API_KEY:-}    # optional: /ai_playlist's own key (long requests)
 
       # Cycle
-      - SCAN_INTERVAL=604800                     # one pass a week
-      - CYCLE_ON_STARTUP=false                   # true: first pass right after the first start
+      - CYCLE_MIN_DAYS=7                         # a user's cycles at least a week apart
+      - CYCLE_MIN_PLAYS=40                       # plays since their last cycle before another is worth it
+      - CYCLE_ON_STARTUP=false                   # true: check every user right after the first start
       - CYCLE_STAGGER_SECONDS=30
       - USER_ACTIVITY_WINDOW_DAYS=30
       - PREFERENCE_CONFIDENCE_THRESHOLD=0.95

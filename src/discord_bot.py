@@ -1510,8 +1510,8 @@ def _recount_library_if_due() -> None:
     _library_count_task = asyncio.get_running_loop().create_task(count())
 
 def _cycle_view() -> dict:
-    """Each listener's cycle in the current (or last) pass, from the files the
-    cycles write (cycle_status.py) and the pass schedule (cycle_schedule.py)."""
+    """Each listener's last cycle and last nightly check, from the files the
+    cycles write (cycle_status.py) and the nightly schedule (cycle_schedule.py)."""
     records: Dict[str, dict] = {}
     for raw_user, record in cycle_status.records(DATA_DIR).items():
         user = _canonical_cycle_user(raw_user) or raw_user
@@ -1520,34 +1520,38 @@ def _cycle_view() -> dict:
                 held['state'] != cycle_status.RUNNING and (record['time'] or _EPOCH) > (held['time'] or _EPOCH)):
             records[user] = record
     schedule = cycle_schedule.load()
-    in_pass = cycle_schedule.pass_in_progress(schedule)
-    started = cycle_status.parse_time(schedule.get('started'))
-    completed = cycle_status.parse_time(schedule.get('completed'))
+    tonight = cycle_schedule.night_in_progress(schedule)
+    night = schedule.get('night') or {}
+    due = set(night.get('due') or []) if tonight else set()
+    done = set(night.get('done') or [])
 
     users = {}
     for user in sorted(set(_get_known_cycle_users()) | set(records), key=str.lower):
         if re.match(r'^user\d+$', str(user), flags=re.IGNORECASE):
             continue
         record = records.get(user)
-        if record is None:
-            state = 'waiting' if in_pass else 'none'
-        elif record['state'] == cycle_status.RUNNING:
+        if record is not None and record['state'] == cycle_status.RUNNING:
             state = 'running'
-        elif in_pass and started and (record['time'] is None or record['time'] < started):
+        elif user in due and user not in done:
             state = 'waiting'
+        elif record is None:
+            state = 'none'
         elif record['state'] == cycle_status.COMPLETE and record.get('error'):
             state = 'failed'
         else:
             state = record['state']
-        users[user] = {'state': state, 'record': record}
+        users[user] = {'state': state, 'record': record, 'check': cycle_schedule.user(user, schedule)}
 
     running = any(u['state'] == 'running' for u in users.values())
-    states = (in_pass, tuple(sorted(
-        (user, u['state'], (u['record'] or {}).get('time').isoformat() if (u['record'] or {}).get('time') else '')
+    states = (tonight, tuple(sorted(
+        (user, u['state'], (u['record'] or {}).get('time').isoformat() if (u['record'] or {}).get('time') else '',
+         str(u['check'].get('checked') or ''))
         for user, u in users.items())))
     return {
-        'users': users, 'in_pass': in_pass or running, 'started': started, 'completed': completed,
-        'next_due': cycle_schedule.next_due(schedule), 'states': states,
+        'users': users, 'in_progress': tonight or running,
+        'started': cycle_schedule.night_started(schedule),
+        'completed': cycle_status.parse_time(night.get('finished')),
+        'next_check': cycle_schedule.next_check(schedule), 'states': states,
     }
 
 
@@ -1574,14 +1578,6 @@ def _sources_line(downloads: dict) -> str:
     return " · ".join(parts)
 
 
-def _duration(seconds: float) -> str:
-    minutes = max(1, int(round(seconds / 60)))
-    if minutes < 60:
-        return f"{minutes} min"
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours} h {minutes} min" if minutes else f"{hours} h"
-
-
 def _cycle_display_name(plex_user: str) -> str:
     """The listener's Discord display name, or their Plex username."""
     discord_name = next((d for d, p in DISCORD_TO_PLEX_MAPPING.items() if p == plex_user), None)
@@ -1593,7 +1589,13 @@ def _cycle_display_name(plex_user: str) -> str:
     return plex_user
 
 
-def _user_field(state: str, record: Optional[dict]) -> str:
+def _user_field(state: str, record: Optional[dict], check: Optional[dict] = None) -> str:
+    value = _last_result(state, record)
+    line = _check_line(state, check)
+    return f"{value}\n{line}" if line else value
+
+
+def _last_result(state: str, record: Optional[dict]) -> str:
     record = record or {}
     moment = record.get('time')
     if state == 'running':
@@ -1603,7 +1605,7 @@ def _user_field(state: str, record: Optional[dict]) -> str:
             value += f" · **{_songs(so_far)}** so far"
         return value
     if state == 'waiting':
-        value = "Waiting for its turn in this pass"
+        value = "Waiting for its turn tonight"
         if record.get('state') == cycle_status.COMPLETE:
             value += f"\nLast cycle: {_songs(int(record.get('total_downloaded') or 0))} {_when(moment)}"
         return value
@@ -1621,7 +1623,18 @@ def _user_field(state: str, record: Optional[dict]) -> str:
         return f"Stopped before it could finish · started {_when(moment)}"
     if state == 'skipped':
         return f"Skipped {_when(moment)}: {record.get('reason') or 'not enough listening'}"
-    return "Nothing yet: this fills in after the next cycle"
+    return "No cycle yet"
+
+
+def _check_line(state: str, check: Optional[dict]) -> str:
+    """What the last nightly check said about this listener."""
+    check = check or {}
+    if state in ('running', 'waiting') or not check.get('checked'):
+        return ""
+    reason = str(check.get('reason') or '')
+    if check.get('run'):
+        return f"🎶 Picked for a cycle {_when(cycle_status.parse_time(check.get('checked')))}: {reason}"
+    return f"💤 Not yet: {reason}"
 
 
 def _deezer_line() -> str:
@@ -1634,27 +1647,23 @@ def _deezer_line() -> str:
 
 
 def _build_cycle_status_embed(view: Optional[dict] = None) -> discord.Embed:
-    """The shared status message: every listener's cycle, the library and the next pass."""
+    """The shared status message: every listener's cycle, the library and the next nightly check."""
     view = view or _cycle_view()
     users = view['users']
-    if view['in_pass']:
+    if view['in_progress']:
         title, color = "⏳ Download cycle in progress", discord.Color.orange()
     elif any(u['record'] for u in users.values()) or view['completed']:
-        title, color = "✅ Download cycle complete", discord.Color.green()
+        title, color = "✅ Download cycles", discord.Color.green()
     else:
-        title, color = "🗓️ Download cycle", discord.Color.blurple()
+        title, color = "🗓️ Download cycles", discord.Color.blurple()
 
     embed = discord.Embed(title=title, description=_deezer_line(), color=color)
 
     ordered = sorted(users.items(), key=lambda item: (_USER_ORDER.index(item[1]['state']), item[0].lower()))
     for user, info in ordered[:20]:
         embed.add_field(name=f"{_USER_ICONS[info['state']]} {_cycle_display_name(user)}"[:256],
-                        value=_user_field(info['state'], info['record'])[:1024], inline=False)
+                        value=_user_field(info['state'], info['record'], info['check'])[:1024], inline=False)
 
-    started = view['started']
-    finished = [u['record'] for u in users.values()
-                if u['state'] in ('complete', 'failed') and u['record']
-                and (started is None or (u['record']['time'] or _EPOCH) >= started)]
     newest = max((u['record'] for u in users.values() if (u['record'] or {}).get('library')),
                  key=lambda r: r.get('time') or _EPOCH, default=None)
     stats = _library_numbers or (newest or {}).get('library')
@@ -1664,26 +1673,15 @@ def _build_cycle_status_embed(view: Optional[dict] = None) -> discord.Embed:
             f"🌱 **{int(stats.get('probation') or 0):,}** on probation\n"
             f"🍂 **{int(stats.get('soon_to_go') or 0):,}** soon to go"), inline=True)
 
-    done = sum(1 for u in users.values() if u['state'] in ('complete', 'failed', 'skipped', 'stopped'))
-    brought = sum(int((r or {}).get('total_downloaded') or 0) for r in finished)
-    # The pass's total is only shown when every listener's result is known.
-    all_known = all(u['record'] and u['state'] != 'none' for u in users.values())
-    if view['in_pass']:
-        embed.add_field(name="🕒 This pass", value=(
-            f"Started {_when(view['started'])}\n**{done}** of **{len(users)}** listeners done"
-            + (f"\n**{_songs(brought)}** so far" if brought else "")), inline=True)
-    elif view['completed']:
-        value = f"Finished {_when(view['completed'])}" + (f"\n**{_songs(brought)}**" if all_known else "")
-        if view['started'] and view['completed'] > view['started']:
-            value += f"\nTook {_duration((view['completed'] - view['started']).total_seconds())}"
-        embed.add_field(name="🕒 Last pass", value=value, inline=True)
-    if view['next_due'] and not view['in_pass']:
-        value = f"{_when(view['next_due'])}\n{_when(view['next_due'], 'D')}"
-        if view['completed'] and view['next_due'] > view['completed']:
-            days = round((view['next_due'] - view['completed']).total_seconds() / 86400)
-            if days >= 1:
-                value += f"\nEvery {days} day" + ("" if days == 1 else "s")
-        embed.add_field(name="🗓️ Next cycle", value=value, inline=True)
+    if view['in_progress']:
+        due = [u for u in users.values() if u['state'] in ('running', 'waiting')]
+        embed.add_field(name="🌙 Tonight", value=(
+            f"Started {_when(view['started'])}\n**{len(due)}** listener" + ("" if len(due) == 1 else "s")
+            + " still to go"), inline=True)
+    elif view['next_check']:
+        value = f"{_when(view['next_check'])}\n{_when(view['next_check'], 't')}, at the quietest hour"
+        value += "\nA cycle only for those who listened a lot lately"
+        embed.add_field(name="🗓️ Next check", value=value, inline=True)
 
     if _PENDING_ERROR_MESSAGES:
         lines = [f"• {error.strip().replace(chr(10), ' ')[:180]}" for error, _until in _PENDING_ERROR_MESSAGES[-5:]]

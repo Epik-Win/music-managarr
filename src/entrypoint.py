@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 import os, sys, subprocess, signal, logging, threading, time
+from datetime import timedelta
 import importlib
 import json
 import hashlib
 from pathlib import Path
 
+import cycle_activity
 import cycle_schedule
 import users
 
@@ -827,7 +829,7 @@ class MultiUserManager:
 
     def spawn_fix_metadata_daemon(self):
         """Background process for daily metadata repair, independent of
-        SCAN_INTERVAL: each user's Fix Metadata playlist, a library scan for
+        download cycles: each user's Fix Metadata playlist, a library scan for
         missing metadata (Lidarr, then audio fingerprinting), and the admin's
         Manual Fix playlist and its admin notice. See fix_metadata_daemon.py."""
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fix_metadata_daemon.py')
@@ -844,23 +846,66 @@ class MultiUserManager:
             logger.error(f"❌ Failed to spawn Fix Metadata daemon: {exc}")
             return None
 
-    def _initial_schedule(self, scan_interval):
-        """(due_at, users already done) for the pass to run first after start."""
+    def _initial_schedule(self):
+        """(when, listeners) for the first night after start: an interrupted
+        night carries on now with the listeners still due; otherwise the next
+        nightly check (cycle_activity.py), kept on disk so a restart doesn't
+        move it."""
         schedule = cycle_schedule.load()
-        if cycle_schedule.pass_in_progress(schedule):
-            done = cycle_schedule.users_done(schedule)
-            logger.info(f"🔁 Resuming the pass started {schedule.get('started')} (already done: {done or 'nobody'})")
-            return cycle_schedule.now(), done
-        due_at = cycle_schedule.next_due(schedule)
+        resume = cycle_schedule.still_due(schedule)
+        if resume:
+            logger.info(f"🔁 Carrying on with the night started {schedule['night'].get('started')} "
+                        f"(still due: {', '.join(resume)})")
+            return cycle_schedule.now(), resume
+        due_at = cycle_schedule.next_check(schedule)
         if due_at is not None:
-            logger.info(f"📅 Next full cycle is due at {due_at.isoformat()}")
-            return due_at, []
-        if self.startup_cycles_enabled():
-            logger.info("CYCLE_ON_STARTUP=true and no schedule on disk; starting the first cycle now")
+            missed = (cycle_schedule.now() - due_at).total_seconds()
+            if missed <= cycle_activity.quiet_hours() * 3600:
+                logger.info(f"📅 Next nightly check at {due_at.astimezone().isoformat()}")
+                return due_at, []
+            logger.info(f"📅 The nightly check of {due_at.astimezone().isoformat()} was missed; "
+                        "the next one is tonight")
+        elif self.startup_cycles_enabled():
+            logger.info("CYCLE_ON_STARTUP=true and no check on record; checking every listener now")
             return cycle_schedule.now(), []
-        due_at = cycle_schedule.next_due(cycle_schedule.defer_first_pass(scan_interval))
-        logger.info(f"CYCLE_ON_STARTUP=false and no schedule on disk; first cycle due at {due_at.isoformat()}")
-        return due_at, []
+        hour = cycle_activity.fixed_hour()
+        hour = hour if hour is not None else int(schedule.get('hour', cycle_activity.DEFAULT_HOUR))
+        return self._set_next_check(hour, schedule.get('hour_reason') or "no plays read yet"), []
+
+    def _set_next_check(self, hour, why):
+        from datetime import datetime
+        due_at = cycle_activity.next_check(datetime.now(), hour).astimezone()
+        cycle_schedule.set_next_check(due_at, hour, why)
+        logger.info(f"📅 Next nightly check at {due_at.isoformat()} ({why})")
+        return due_at
+
+    def nightly_check(self, plan):
+        """Tonight's decision for every listener (cycle_activity.py), recorded
+        for the status message: ({listener: Decision}, every play of the last
+        weeks), or (None, []) when Plex can't be asked."""
+        import listening
+        import taste
+        from plexapi.server import PlexServer
+        import plex_auth
+        try:
+            admin = PlexServer(os.environ.get("PLEX_URL", "http://localhost:32400"), plex_auth.admin_token(),
+                               timeout=60)
+            listeners = {e['plex_username']: taste.account_ids(admin, e['plex_username'], e['is_admin'])
+                         for e in plan}
+            schedule = cycle_schedule.load()
+            last = {}
+            for name in listeners:
+                moment = cycle_schedule.last_cycle(name, schedule)
+                last[name] = moment.timestamp() if moment else None
+            decisions, plays = cycle_activity.check(admin, listeners, last, time.time(), listening.db_path())
+        except Exception as exc:
+            logger.warning(f"⚠️ Could not read the listeners' plays for the nightly check: {exc}")
+            return None, []
+        for name, decision in decisions.items():
+            cycle_schedule.record_check(name, decision.as_dict())
+            verdict = "a cycle tonight" if decision.run else "no cycle tonight"
+            logger.info(f"{'🎶' if decision.run else '💤'} {name}: {verdict}: {decision.reason}")
+        return decisions, plays
 
     def _supervise_companions(self):
         """Start a companion service again when it exits (the bot, for one,
@@ -897,7 +942,7 @@ class MultiUserManager:
             if remaining <= 0:
                 return
             if int(remaining) % 3600 < 60 or remaining < 60:
-                logger.info(f"⏳ Next cycle in {remaining / 3600:.1f}h")
+                logger.info(f"⏳ Next nightly check in {remaining / 3600:.1f}h")
             time.sleep(min(60, remaining))
 
     def run(self):
@@ -1010,8 +1055,9 @@ class MultiUserManager:
         logger.info("✅ Initial user directories are ready")
         logger.info("🔄 Entering parent sequential worker loop")
 
-        scan_interval = int(os.environ.get('SCAN_INTERVAL', '604800'))
-        logger.info(f"⏱️ Using SCAN_INTERVAL={scan_interval} seconds between full user cycles")
+        if os.environ.get('SCAN_INTERVAL'):
+            logger.info("SCAN_INTERVAL is not used: every night each listener's activity decides whether "
+                        "a cycle is worth running (CYCLE_MIN_DAYS, CYCLE_MIN_PLAYS, CYCLE_RECENT_DAYS)")
 
         def signal_handler(signum, frame):
             logger.warning(f"⚠️ Received signal {signum}. Initiating graceful shutdown...")
@@ -1020,66 +1066,74 @@ class MultiUserManager:
         signal.signal(signal.SIGTERM, signal_handler)
         signal.signal(signal.SIGINT, signal_handler)
 
-        # The schedule is persisted so a container restart neither restarts
-        # the countdown nor starts a fresh pass: an interrupted pass resumes
-        # with the users that have not finished, and between passes the
-        # manager just keeps waiting for the stored due time.
-        due_at, resume_users = self._initial_schedule(scan_interval)
+        # Every night at the quietest hour each listener is checked, and only
+        # those a cycle is worth it for get one (cycle_activity.py). The state
+        # is kept on disk (cycle_schedule.py): a restart doesn't move the
+        # check, and an interrupted night carries on with who is still due.
+        due_at, resume = self._initial_schedule()
 
         while True:
             try:
                 self._wait_until(due_at)
-
-                if self.refresh_users_from_mapping():
-                    logger.info("🔁 Wizarr mapping changed; refreshed worker plan")
-                    for i in range(self.num_users):
-                        self.create_user_directories(i, self.user_paths[i])
-
-                plan = self.build_worker_plan()
-                logger.info(f"🔁 Worker plan order: {[e['user_name'] for e in plan]} (admin={self.admin_plex_username})")
-
-                if resume_users:
-                    done = set(resume_users)
-                    resume_users = []
-                else:
-                    cycle_schedule.begin_pass()
-                    done = set()
-                    # Make room before the downloads if the disk is already low.
-                    self.run_library_review('start')
-
-                restart_plan = False
-                for entry in plan:
-                    if entry['user_name'] in done:
-                        logger.info(f"⏭️ '{entry['user_name']}' already finished this pass; skipping")
-                        continue
-                    return_code = self.run_user_cycle(entry['index'])
-                    if return_code != 0:
-                        logger.warning(f"⚠️ app.py cycle for '{entry['user_name']}' exited with code {return_code}")
-                    else:
-                        cycle_schedule.mark_user_done(entry['user_name'])
-
-                    if entry['is_admin'] and self.refresh_users_from_mapping():
-                        logger.info("🔁 Admin cycle detected a mapping change; restarting sequential loop")
-                        restart_plan = True
-                        break
-
-                if restart_plan:
-                    resume_users = cycle_schedule.users_done(cycle_schedule.load())
-                    due_at = cycle_schedule.now()
-                    continue
-
-                # Every user's scores are fresh now: graduate, review probation, free space.
-                self.run_library_review('end')
-                due_at = cycle_schedule.next_due(cycle_schedule.finish_pass(scan_interval))
-                logger.info(f"✅ Full pass complete; next cycle due at {due_at.isoformat()}")
+                due_at, resume = self.run_night(due_at, resume), []
             except KeyboardInterrupt:
                 logger.info("⌨️ Keyboard interrupt received")
                 return 0
             except Exception as e:
                 logger.error(f"Unexpected error in parent loop: {e}", exc_info=True)
                 time.sleep(10)
-        
-    
+
+    def run_night(self, due_at, resume=()):
+        """One nightly check and the cycles it finds worth running (or, after a
+        restart, the rest of an interrupted night's); returns when the next
+        check is due."""
+        if self.refresh_users_from_mapping():
+            logger.info("🔁 Wizarr mapping changed; refreshed worker plan")
+            for i in range(self.num_users):
+                self.create_user_directories(i, self.user_paths[i])
+
+        plan = self.build_worker_plan()
+        plays = None
+        if resume:
+            due = [e for e in plan if e['plex_username'] in resume]
+        else:
+            decisions, plays = self.nightly_check(plan)
+            if decisions is None:
+                # Plex can't be asked: try again shortly while the quiet
+                # hours last, else the next night.
+                retry = cycle_schedule.now() + timedelta(minutes=15)
+                if retry < due_at + timedelta(hours=cycle_activity.quiet_hours()):
+                    return retry
+                return self._set_next_check(int(cycle_schedule.load().get('hour', cycle_activity.DEFAULT_HOUR)),
+                                            "Plex could not be asked last night")
+            due = [e for e in plan if decisions.get(e['plex_username']) is not None
+                   and decisions[e['plex_username']].run]
+            cycle_schedule.begin_night([e['plex_username'] for e in due])
+            if due:
+                # Make room before the downloads if the disk is already low.
+                self.run_library_review('start')
+
+        logger.info(f"🔁 Tonight's cycles: {[e['plex_username'] for e in due] or 'none'} "
+                    f"(admin={self.admin_plex_username})")
+        for entry in due:
+            return_code = self.run_user_cycle(entry['index'])
+            if return_code != 0:
+                logger.warning(f"⚠️ app.py cycle for '{entry['user_name']}' exited with code {return_code}")
+            else:
+                cycle_schedule.mark_cycle(entry['plex_username'])
+
+        if due:
+            # The scores of tonight's listeners are fresh: graduate, review
+            # probation, free space.
+            self.run_library_review('end')
+        cycle_schedule.finish_night()
+        if plays is not None:
+            hour, why = cycle_activity.quiet_hour(plays, time.time())
+        else:
+            schedule = cycle_schedule.load()
+            hour, why = int(schedule.get('hour', cycle_activity.DEFAULT_HOUR)), schedule.get('hour_reason', '')
+        return self._set_next_check(hour, why)
+
     def cleanup(self):
         logger.info("🧹 Cleaning up processes...")
 

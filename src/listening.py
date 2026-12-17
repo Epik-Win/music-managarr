@@ -83,7 +83,8 @@ class Play:
     device: str
     duration: float
     started: float
-    updated: float
+    updated: float          # last look
+    moved: float            # last look at which the position moved (or the song was paused)
     offset: float
     reached: float
     listened: float = 0.0
@@ -127,13 +128,20 @@ class Tracker:
                 self.open[slot] = Play(
                     account=s['account'], user=s['user'], key=s['key'], artist=s['artist'], title=s['title'],
                     album=s['album'], player=s['player'], device=s['device'], duration=s['duration'],
-                    started=now, updated=now, offset=s['offset'], reached=s['offset'], state=s['state'])
+                    started=now, updated=now, moved=now, offset=s['offset'], reached=s['offset'],
+                    state=s['state'])
                 continue
             step = s['offset'] - play.offset
-            # Played on, not sought ahead: what moved fits in the time between
-            # looks (a paused song doesn't move).
-            if 0 < step <= (now - play.updated) * 1.5 + 2:
-                play.listened += step
+            # Plex updates a song's position only every few seconds, so a
+            # look can show the same position as the one before. Played on,
+            # not sought ahead: what moved fits in the time since the
+            # position last moved. Paused time doesn't count.
+            if step != 0:
+                if 0 < step <= (now - play.moved) * 1.5 + 2:
+                    play.listened += step
+                play.moved = now
+            elif s['state'] != 'playing':
+                play.moved = now
             play.offset, play.updated, play.state = s['offset'], now, s['state']
             play.reached = max(play.reached, s['offset'])
             play.duration = s['duration'] or play.duration

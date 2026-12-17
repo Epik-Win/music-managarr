@@ -87,9 +87,9 @@ going through a Mullvad VPN tunnel inside the container.
 
 | Process | File | Purpose |
 |---|---|---|
-| Manager | `entrypoint.py` | Reads the users, finds their Plex tokens, runs the cycle schedule and restarts companion processes that exit. |
-| Cycle worker | `app.py cycle-once` | One short-lived process per user, in turn: a full analysis and download cycle with that user's token and database. |
-| Library review | `library_review.py` | After every user's cycle of a pass: graduation, end of probation, disk space. |
+| Manager | `entrypoint.py` | Reads the users, finds their Plex tokens, runs the nightly check (`cycle_activity.py`) and restarts companion processes that exit. |
+| Cycle worker | `app.py cycle-once` | One short-lived process per user a cycle is worth it for, in turn: a full analysis and download cycle with that user's token and database. |
+| Library review | `library_review.py` | After a night's cycles: graduation, end of probation, disk space. |
 | Discord bot | `discord_bot.py` | Requests, slash commands, the cycle-status message, admin notices. |
 | Listening tracker | `listening.py` | How much of each song every listener hears, from Plex's sessions (`listening.db`). |
 | AI playlists | `ai_playlist.py` | `/ai_playlist`: filters read by the AI, then artists and songs chosen by number from the library's lists. |
@@ -97,17 +97,32 @@ going through a Mullvad VPN tunnel inside the container.
 | One-star watcher | `one_star_watcher.py` | While switched on, deletes songs the admin rates exactly one star. |
 | ARL page | `arl_server.py` | Renews the Deezer login; listens only while it has expired. The local AI can renew it first (`arl_auto.py`, off by default). |
 
-**A pass** is one cycle for every user, one after another (admin first),
-every `SCAN_INTERVAL`. The schedule is kept on disk
-(`DATA_DIR/cycle_schedule.json`), so a restart neither restarts the countdown
-nor starts a new pass; an interrupted pass resumes with the users that had
-not finished. A user's cycle:
+**Every night**, at the quietest hour (the start of the three hours in which
+all listeners together played least over the last eight weeks), the manager
+checks each user's listening and runs a download cycle only for those it is
+worth it for (`cycle_activity.py`):
+
+- **busy lately**: more plays in the last `CYCLE_RECENT_DAYS` (3) days than
+  they usually play in that many days, and at least one;
+- **something new to learn from**: at least `CYCLE_MIN_PLAYS` (40) plays since
+  their last cycle (played through, in part or skipped: each says something
+  about their taste, which the cycle reads again from all of it);
+- **the last batch had its chance**: at least `CYCLE_MIN_DAYS` (7) days since
+  their last cycle.
+
+Someone who listens a lot gets new music about once a week, someone who
+listens little after the days they do, someone who stopped listening none.
+Plays come from the listening tracker and from Plex's history. Those users'
+cycles run one after another (admin first). The state is kept on disk
+(`DATA_DIR/cycle_schedule.json`): a restart doesn't move the check, and an
+interrupted night carries on with the users still due. A user's cycle:
 
 1. **Analyse** — score every track for this user, and read their taste
    ([docs/taste.md](docs/taste.md)).
 2. **Skip inactive users** — no play in `USER_ACTIVITY_WINDOW_DAYS` days
    (from Plex's last-played dates, not old counts or ratings) and the cycle
-   is skipped. Plex being unreachable is not a skip: the worker exits so the
+   is skipped (a second guard: the nightly check only starts cycles for
+   users who played lately). Plex being unreachable is not a skip: the worker exits so the
    manager retries.
 3. **Album completion**, **trending**, **queued Discord requests**,
    **popular Spotify playlists**, **top artists** (the user's favourite
@@ -193,9 +208,9 @@ Then:
 4. **Discord**, **Lidarr** and **lyrics**: see
    [docs/discord.md](docs/discord.md), [docs/lidarr.md](docs/lidarr.md) and
    [docs/fix-metadata.md](docs/fix-metadata.md).
-5. **First run.** `CYCLE_ON_STARTUP=false` waits `SCAN_INTERVAL` before the
-   first pass; set it to `true` for the very first start, or start one by
-   hand (below). Metadata repair starts in dry-run mode
+5. **First run.** `CYCLE_ON_STARTUP=false` waits for the first nightly check
+   (4:00 until the quietest hour is known); set it to `true` to check every
+   user right away on the very first start, or start a cycle by hand (below). Metadata repair starts in dry-run mode
    (`METADATA_REPAIR_DRY_RUN=true`): read its log, then turn it off.
 
 Every setting is listed in [docs/configuration.md](docs/configuration.md).
@@ -205,8 +220,8 @@ Every setting is listed in [docs/configuration.md](docs/configuration.md).
 ```bash
 docker logs -f musicaio                       # everything; one user: grep 'USER: alice'
 
-# start the next pass at the next check (within a minute)
-docker exec -w /app musicaio python3 -c "import cycle_schedule as c; d = c.load(); d['next_due'] = c.now().isoformat(); c.save(d)"
+# run the nightly check now instead of tonight (within a minute)
+docker exec -w /app musicaio python3 -c "import cycle_schedule as c; d = c.load(); d['next_check'] = c.now().isoformat(); c.save(d)"
 
 # one user's cycle right now (0 = admin)
 docker exec -w /app musicaio python3 -c "import entrypoint; m = entrypoint.MultiUserManager(); m.validate_configuration(); m.build_worker_plan(); m.run_user_cycle(0)"
@@ -286,11 +301,15 @@ and `tests/conftest.py` points `DATA_DIR` at a temporary folder.
 - **State outside the library.** Probation and soon-to-go are symlinks in
   `DATA_DIR`, not separate music folders: a song never moves when its state
   changes, so Plex keeps its history and Lidarr can manage it.
-- **Deletion decided once per pass.** Each user has their own scores, and
-  their cycles run one after another; deciding in one user's cycle would
-  judge songs on the others' month-old scores.
+- **Deletion decided after the night's cycles.** Each user has their own
+  scores, and their cycles run one after another; deciding in one user's
+  cycle would judge songs on the scores the others had before tonight.
+- **Cycles follow listening.** A cycle reads a user's taste again and brings
+  new songs, so it runs when they have listened enough to have taught it
+  something and to have heard the last batch; a fixed interval would bring
+  songs nobody hears, or wait while someone listens every day.
 - **The activity gate uses plays only.** Ratings and counts stay in Plex
-  forever; only a play inside the window counts as activity.
+  forever; only plays count as activity.
 - **Lidarr monitors only top artists.** "Monitored" means "download
   everything this artist releases", and with the whole library in Lidarr's
   root it would otherwise follow every artist it recognises.

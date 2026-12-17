@@ -157,7 +157,7 @@ DISCORD_ENABLED = os.environ.get("DISCORD_ENABLED", "true").lower() == "true"
 PREFERENCE_CONFIDENCE_THRESHOLD = float(os.environ.get("PREFERENCE_CONFIDENCE_THRESHOLD", "0.95"))  # auto-download once taste confidence reaches this
 MIN_TRACKS_FOR_CONFIDENCE = int(os.environ.get("MIN_TRACKS_FOR_CONFIDENCE", "50"))  # Minimum tracks analyzed to enable auto-download
 ENABLE_TIKTOK_TRENDING = os.environ.get("ENABLE_TIKTOK_TRENDING", "false").lower() == "true"
-SCAN_INTERVAL = int(os.environ.get("SCAN_INTERVAL", "604800"))  # one week
+SCAN_INTERVAL = int(os.environ.get("SCAN_INTERVAL", "604800"))  # between cycles of app.py run on its own, without entrypoint.py
 ENABLE_AUTO_DELETE = os.environ.get("ENABLE_AUTO_DELETE", "true").lower() == "true"
 USER_ACTIVITY_WINDOW_DAYS = max(1, int(os.environ.get("USER_ACTIVITY_WINDOW_DAYS", "30")))
 
@@ -170,9 +170,9 @@ def _ensure_shared_data_dir() -> str:
     return data_dir
 
 
-def _write_cycle_skip_file(reason: str, next_cycle_hours: float) -> None:
+def _write_cycle_skip_file(reason: str) -> None:
     _ensure_shared_data_dir()
-    cycle_status.write_skipped(_canonical_cycle_user(), reason, next_cycle_hours)
+    cycle_status.write_skipped(_canonical_cycle_user(), reason)
 
 
 # Lidarr instances (lidarr_catalog.lidarr_instances): a user's is chosen by their index.
@@ -4933,7 +4933,7 @@ def _write_cycle_complete_file(cycle_stats: dict, error: str | None = None) -> N
     """This user's cycle result: songs by source and the library after it."""
     cycle_status.write_complete(
         _canonical_cycle_user(), cycle_stats.get('start_time'), cycle_stats.get('downloads') or {},
-        cycle_stats.get('library_stats') or {}, SCAN_INTERVAL / 3600.0, error=error)
+        cycle_stats.get('library_stats') or {}, error=error)
 
 
 def _new_cycle_stats(cycle_start_time) -> dict:
@@ -5303,8 +5303,7 @@ def _stage_finalize(analyzer, cycle_stats: dict, user_index: int) -> None:
 
 
 def _report_cycle_complete(cycle_stats: dict) -> None:
-    logger.info(f"\n✓ Analysis cycle complete with {cycle_stats['downloads']['total']} download(s). "
-                f"Waiting {SCAN_INTERVAL}s ({SCAN_INTERVAL/86400:.1f} days) for next cycle...")
+    logger.info(f"\n✓ Analysis cycle complete with {cycle_stats['downloads']['total']} download(s).")
 
 
 def _report_cycle_error(exc: Exception) -> None:
@@ -5349,7 +5348,7 @@ def _run_cycle(analyzer, run_once: bool):
     if should_skip:
         logger.info(f"Skipping download cycle for {APP_USER_NAME}: insufficient activity or confidence ({reason})")
         analyzer.remove_cycle_playlists()
-        _write_cycle_skip_file(reason, SCAN_INTERVAL / 3600.0)
+        _write_cycle_skip_file(reason)
         return 0 if run_once else None
 
     global _CYCLE_STATS

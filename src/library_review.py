@@ -1,10 +1,11 @@
-"""The library review: which songs stay, run once per full download pass.
+"""The library review: which songs stay, run after each night's download cycles.
 
 Every song lives in albums/. A song MusicAI picks on its own starts on
 probation (library_state); disliked songs are put on the soon-to-go list.
-The manager runs this review after every user's cycle of a pass has
-refreshed that user's scores (`--when end`), and before a pass's downloads
-if the disk is already low (`--when start`):
+On a night some listeners get a download cycle (cycle_activity.py), the
+manager runs this review after their cycles have refreshed their scores
+(`--when end`), and before the downloads if the disk is already low
+(`--when start`):
 
 A song is judged only on what its listeners did with it: played it, skipped
 it (did not listen to the end), rated it or kept it in a playlist of their
@@ -17,21 +18,21 @@ and requests), stored by their cycle; 0 for a song they dislike.
 
 1. **Graduation** — a probationary song whose judgment reaches
    GRADUATION_SCORE for any user leaves probation and stays for good.
-2. **Probation review** (end of a pass) — a probationary song that has been
-   in the library for a whole pass, that someone has heard, and that every
+2. **Probation review** (`--when end`) — a probationary song that has been
+   on probation for PROBATION_DAYS, that someone has heard, and that every
    listener judges below the probation bar is deleted. The bar follows the
    free space: with DISK_PLENTY_GB or more free it is PROBATION_DELETE_SCORE
    (only songs nobody took to are deleted), and it rises evenly to
    PROBATION_DELETE_SCORE_LOW as free space falls to DISK_LOW_GB, so a
-   filling disk keeps fewer probationary songs. Songs downloaded in the pass
-   that just ran wait for the next one, so everyone gets a full cycle to
-   listen to them.
+   filling disk keeps fewer probationary songs. Younger songs wait, so
+   everyone has PROBATION_DAYS to listen to them.
 3. **Disk space** — when free space is below DISK_LOW_GB, songs are deleted
    until DISK_TARGET_GB is free: soon-to-go songs first, then every other
    song by judgment (0 for a song nobody heard), a probationary song's
    lowered by PROBATION_PENALTY so it goes before a permanent song judged the
-   same. At most DISK_DELETE_MAX songs go per review, since other data on the
-   same disk can fill it and the library should not pay for all of it.
+   same. Songs added since the night's cycles began are not touched. At most
+   DISK_DELETE_MAX songs go per review, since other data on the same disk can
+   fill it and the library should not pay for all of it.
 
 Judgments are taken per user (each user's own database) and the best one
 counts: a song one user loves stays even if the others never play it.
@@ -74,6 +75,7 @@ DISK_LOW_GB = _env_float("DISK_LOW_GB", 10)
 DISK_TARGET_GB = _env_float("DISK_TARGET_GB", 20)
 DISK_PLENTY_GB = _env_float("DISK_PLENTY_GB", 100)
 DISK_DELETE_MAX = int(_env_float("DISK_DELETE_MAX", 250))
+PROBATION_DAYS = _env_float("PROBATION_DAYS", 30)
 ENABLE_AUTO_DELETE = os.environ.get("ENABLE_AUTO_DELETE", "true").strip().lower() == "true"
 DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
 PLEX_MUSIC_SECTION = (os.environ.get("PLEX_MUSIC_SECTION") or os.environ.get("PLEX_MUSIC_SECTIONS")
@@ -157,11 +159,17 @@ def lidarr_kept_paths() -> Optional[Set[str]]:
         return None
 
 
-def pass_started() -> float:
-    """Start of the pass in progress (epoch seconds); songs probation began
-    after it have not had a whole pass yet."""
-    started = cycle_schedule._parse(cycle_schedule.load().get("started"))
+def night_started() -> float:
+    """Start of the night's cycles (epoch seconds); songs added after it are
+    tonight's new songs."""
+    started = cycle_schedule.night_started()
     return started.timestamp() if started else datetime.now().timestamp()
+
+
+def probation_ripe_before() -> float:
+    """Songs whose probation began before this (epoch seconds) have had their
+    PROBATION_DAYS."""
+    return datetime.now().timestamp() - PROBATION_DAYS * 86400
 
 
 def free_gb(path: str) -> float:
@@ -278,7 +286,8 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
     scores = best_scores((t.key for t in by_path.values()), databases)
     score_of = lambda path: scores.get(by_path[path].key, 0.0) if path in by_path else 0.0
     heard = lambda path: path in by_path and by_path[path].key in scores
-    started = pass_started()
+    started = night_started()
+    ripe = probation_ripe_before()
     done: Dict[str, List[str]] = {"graduated": [], "probation_deleted": [], "space_deleted": [], "kept_by_lidarr": [],
                                   "not_heard_yet": []}
     rel = lambda p: os.path.relpath(p, root)
@@ -326,7 +335,7 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
                     f"({PROBATION_DELETE_SCORE} at {DISK_PLENTY_GB:.0f} GB or more, "
                     f"{PROBATION_DELETE_SCORE_LOW} at {DISK_LOW_GB:.0f} GB)")
         for path, since in probation:
-            if path in done["graduated"] or path in done["kept_by_lidarr"] or since >= started:
+            if path in done["graduated"] or path in done["kept_by_lidarr"] or since >= ripe:
                 continue
             if path not in by_path:
                 continue
@@ -350,7 +359,7 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
             added = getattr(track, "addedAt", None)
             added = added.timestamp() if added else 0
             if score >= GRADUATION_SCORE or added >= started:
-                continue                      # loved, or new this pass: not a candidate
+                continue                      # loved, or new tonight: not a candidate
             effective = score - PROBATION_PENALTY if path in on_probation else score
             # Soon-to-go songs first, then the lowest (penalised) score, then the oldest.
             candidates.append((0 if path in to_go else 1, effective, added, path))
@@ -377,7 +386,7 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--when", choices=("start", "end"), default="end",
-                        help="start: before a pass's downloads (disk space only); end: after every user's cycle")
+                        help="start: before the night's downloads (disk space only); end: after the night's cycles")
     parser.add_argument("--dry-run", action="store_true", help="report what would happen, change nothing")
     args = parser.parse_args(argv)
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),

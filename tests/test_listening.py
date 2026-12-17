@@ -44,6 +44,13 @@ def test_seeking_ahead_is_not_listening():
     assert play.outcome() == 'finished'          # it reached the end, but only 10 s were played
 
 
+def test_listening_counts_when_plex_updates_the_position_less_often_than_it_is_looked_at():
+    t = listening.Tracker()
+    looks = [[look(10 * (i // 2))] for i in range(40)] + [[]]       # a new position every 10 s, looked at every 5 s
+    ended = run(t, looks)
+    assert ended[0].listened == 190.0 and ended[0].outcome() == 'finished'
+
+
 def test_paused_time_is_not_listening():
     t = listening.Tracker()
     ended = run(t, [[look(0)], [look(5, state='paused')], [look(5, state='paused')], [look(10)], []])

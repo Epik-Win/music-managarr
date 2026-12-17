@@ -1,5 +1,5 @@
-"""Daily metadata repair for the whole music library, independent of the main
-per-user download/discovery cycle (SCAN_INTERVAL).
+"""Daily metadata repair for the whole music library, independent of the
+per-user download/discovery cycles (cycle_activity.py).
 
 Once a day it:
 
@@ -30,9 +30,9 @@ songs moved since back in their playlists (playlist_keeper.py).
 
 It runs as a standalone companion process (spawned by entrypoint.py alongside
 discord_bot.py, arl_server.py and one_star_watcher.py) rather than inside a
-per-user `app.py cycle-once` subprocess: that subprocess only exists once per
-SCAN_INTERVAL pass, so anything living in it runs at SCAN_INTERVAL's cadence,
-not daily.
+per-user `app.py cycle-once` subprocess: that subprocess only exists while a
+listener's download cycle runs, which is only on nights their listening makes
+one worth it, so anything living in it would not run daily.
 """
 import json
 import logging

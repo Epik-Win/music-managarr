@@ -15,7 +15,7 @@ import fix_metadata_daemon
 def test_should_run_fix_metadata_workflow_when_interval_elapsed(tmp_path, monkeypatch):
     # Fix Metadata's due-check lives in fix_metadata_daemon.py, a standalone
     # process started by entrypoint.py that covers every user on its own daily
-    # schedule, independent of SCAN_INTERVAL.
+    # schedule, independent of the download cycles.
     monkeypatch.setenv('DATA_DIR', str(tmp_path))
     now = datetime(2024, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
     last_run = now - timedelta(hours=25)

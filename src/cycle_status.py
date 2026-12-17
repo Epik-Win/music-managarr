@@ -129,7 +129,7 @@ def remove_running(user: str) -> None:
 
 
 def write_complete(user: str, start_time, downloads: Dict, library: Optional[Dict] = None,
-                   next_cycle_hours: float = 0.0, error: Optional[str] = None) -> None:
+                   error: Optional[str] = None) -> None:
     """The cycle's result. `error` is set when it stopped on an error: what it
     downloaded before that is still counted."""
     counts = {key: int((downloads or {}).get(key) or 0) for key, _, _ in SOURCES}
@@ -140,17 +140,15 @@ def write_complete(user: str, start_time, downloads: Dict, library: Optional[Dic
         'downloads': counts,
         'total_downloaded': sum(counts.values()),
         'library': dict(library or {}),
-        'next_cycle_hours': next_cycle_hours,
         'error': (error or '')[:300] or None,
     })
 
 
-def write_skipped(user: str, reason: str, next_cycle_hours: float = 0.0) -> None:
+def write_skipped(user: str, reason: str) -> None:
     _write(path(SKIPPED, user), {
         'user': user,
         'reason': reason,
         'timestamp': _iso(now()),
-        'next_cycle_hours': next_cycle_hours,
     })
 
 

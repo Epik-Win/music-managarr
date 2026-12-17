@@ -10,8 +10,9 @@ import fix_metadata_daemon as fmd
 
 class TestFixMetadataDaemonScheduling:
     """fix_metadata_daemon.py is a companion process started once by
-    entrypoint.py, with its own daily schedule per user, independent of
-    SCAN_INTERVAL (a per-user cycle may run only monthly)."""
+    entrypoint.py, with its own daily schedule per user, independent of the
+    download cycles (a user's cycle runs only when their listening makes one
+    worth it)."""
 
     def test_never_run_before_is_due(self, tmp_path, monkeypatch):
         monkeypatch.setenv('DATA_DIR', str(tmp_path))
