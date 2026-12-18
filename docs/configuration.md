@@ -39,7 +39,9 @@ in `.env` (see `.env.example`); `docker-compose.example.yml` passes them in.
 | `PREFERENCE_CONFIDENCE_THRESHOLD` | `0.95` | Taste confidence a user needs before automatic downloads. |
 | `MIN_TRACKS_FOR_CONFIDENCE` | `50` | Played or rated tracks needed for a confidence value. |
 | `SCORE_THRESHOLD` | `0.3` | Score from which a track counts as liked (taste model, confidence). |
-| `TOP_ARTIST_LIMIT` | `5` | Favourite artists per user followed in Lidarr (from their taste; their recent listening while it isn't known). |
+| `TOP_ARTISTS_PER_GROUP` | `3` | Favourite artists of each of a user's taste groups followed in Lidarr. |
+| `TOP_ARTIST_LIMIT` | `5` | Favourite artists followed for a user whose songs fall in no taste group, or whose taste isn't known (their recent listening). |
+| `TASTE_GROUP_MIN_SONGS` / `TASTE_GROUP_MIN_SHARE` | `10` / `0.03` | Liked songs, and share of what a user likes, a kind of music needs to be one of their taste groups. |
 | `ENABLE_TIKTOK_TRENDING` | `false` | Include TikTok in trending discovery. |
 | `TRENDING_PLAYLIST_NAME` | `Trending Now for You` | Each user's playlist of their last cycle's trending songs (charts, popular playlists). A playlist titled "Trending Now" is renamed to it. |
 | `SIMILAR_PLAYLIST_NAME` | `You Might Like` | Each user's playlist of their last cycle's songs picked from their taste (songs like their loved ones, similar artists' top songs, album completion). Both are removed when the cycle is skipped or brings nothing for them. |

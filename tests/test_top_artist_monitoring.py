@@ -216,3 +216,32 @@ def test_popular_playlist_songs_arrive_on_probation(monkeypatch):
     # No target folder: download_recommended_music marks MusicAI's own picks as on probation.
     assert calls and not calls[0].get('target_dir')
     assert stats['downloads']['user_playlists'] == 1
+
+
+def test_only_an_artist_of_exactly_that_name_is_followed(monkeypatch):
+    """Lidarr's search mixes albums and namesakes in, and its first result is
+    often not the artist asked for: following it would download someone
+    else's whole discography."""
+    results = [{'album': {'title': 'Movie Soundtrack OST', 'artist': {'artistName': 'Some Composer'}}},
+               {'artist': {'artistName': 'Lumen Tide Tribute Band', 'foreignArtistId': 'x'}},
+               {'artist': {'artistName': 'LUMEN TIDE', 'foreignArtistId': 'lumen-tide-id'}}]
+    monkeypatch.setattr(app.requests, 'get', lambda url, headers=None, timeout=None:
+                        SimpleNamespace(status_code=200, json=lambda: results))
+    analyzer = app.MusicAIAnalyzer.__new__(app.MusicAIAnalyzer)
+    assert analyzer._lidarr_find_artist('Lumen Tide', 'http://lidarr', {})['foreignArtistId'] == 'lumen-tide-id'
+    assert analyzer._lidarr_find_artist('Soundtrack OST', 'http://lidarr', {}) is None
+
+
+def test_the_followed_artists_are_the_favourites_of_each_taste_group(monkeypatch):
+    import taste
+    monkeypatch.setattr(taste, 'MIN_LOVED', 1)
+    songs = []
+    for artist, genre, n in (('R1', 'Rap', 12), ('R2', 'Rap', 11), ('R3', 'Rap', 10), ('R4', 'Rap', 9),
+                             ('B1', 'Rock', 10), ('B2', 'Rock', 9), ('C1', 'Classical', 10)):
+        songs += [taste.Song(key=f'{artist}{i}', artist=artist, title=f't{i}', rating=10, genres=(genre,))
+                  for i in range(n)]
+    analyzer = app.MusicAIAnalyzer.__new__(app.MusicAIAnalyzer)
+    analyzer.taste = taste.build('u', songs)
+    monkeypatch.setattr(app, 'TOP_ARTISTS_PER_GROUP', 3)
+    names = [a[0] for a in analyzer.get_taste_top_artists(limit=5)]
+    assert names == ['R1', 'R2', 'R3', 'B1', 'B2', 'C1']

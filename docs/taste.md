@@ -67,8 +67,38 @@ a play still going when MusicAI stops is not recorded.
 ones add, the disliked ones take off half as much. An artist with many loved
 songs and a few rated low is still a favourite. **Favourites** are ordered
 by that and by how much they were played lately. The first
-`TOP_ARTIST_LIMIT` (5) are the artists Lidarr follows for the user; the list
-is redone in each download cycle.
+`TOP_ARTISTS_PER_GROUP` (3) of each taste group are the artists Lidarr follows
+for the user (the first `TOP_ARTIST_LIMIT` (5) favourites when no group is
+known); the list is redone in each download cycle.
+
+### Taste groups
+
+A listener rarely likes one kind of music. Every song is put in a **taste
+group** by the genres Plex lists for its album, else its artist: "Rap &
+hip-hop", "Rock & pop", "Classical & soundtracks" (classical, film, game and
+stage music), "Electronic & dance", "R&B & soul", "Jazz, blues & vocal",
+"Country & folk", "Latin & world", "Religious", "Holiday". A genre such as
+"Rap/Hip Hop/Latin Music" counts by its first part that names a group. A
+liked song without genres goes to the group of most of the library songs
+that sound like it (Plex's sonic analysis). An artist belongs to the group of
+most of their liked songs.
+
+The user's groups are those with at least `TASTE_GROUP_MIN_SONGS` (10) liked
+songs making at least `TASTE_GROUP_MIN_SHARE` (3 %) of what they like; each
+has a **share**, the liking of its songs (recent plays counting most). Each
+group gets:
+
+- its own **seeds**, as many as its share of `TASTE_SEEDS` (two at least);
+- its own **similar artists**, from its ten favourites, weighed within the
+  group, so the artists like a small group's favourites count there as much
+  as the biggest group's do in theirs;
+- its share of every list of **picks**: one place each first, the rest in
+  proportion to the shares, the groups taking turns. A group with too few
+  candidates leaves its places to the others;
+- its `TOP_ARTISTS_PER_GROUP` **top artists**, followed in Lidarr.
+
+A user whose songs fall in no group is read as one taste: one set of seeds
+and one ranking.
 
 **Seeds** are the loved songs, the ones loved lately first, at most two per
 artist (`TASTE_SEEDS`); liked songs fill the places the loved ones leave.
@@ -92,29 +122,35 @@ folder, and the cycle logs it.
 
 Every candidate is scored against the profile, 0–1:
 
-- **evidence**: how strongly its source ties it to this user. A song
-  Last.fm or Deezer finds similar to loved seeds scores higher the more seeds
-  lead to it and the more they are loved. A top song of an artist Plex lists
+- **evidence**: how strongly its source ties it to this user. A song like
+  loved seeds scores higher the more seeds lead to it and the more they are
+  loved. Songs like a seed come from YouTube Music's radio of the song,
+  Deezer's radio of its artist (counting for less) and Last.fm's similar songs
+  (while Last.fm answers: since December 2026 it refuses keys without
+  Last.fm Pro, and MusicAI stops asking it for the rest of the cycle once it
+  does). A song belongs to the taste group of the seeds that led to it most. A top song of an artist Plex lists
   with the favourites scores by how strongly they are listed (and its rank
   among that artist's songs). A chart or playlist hit gets a small base
   score: it is popular, but nothing ties it to this user.
-- **the artist**: how the user feels about it, or how close Plex puts it to
-  their favourites.
+- **the artist**: how the user feels about it, how close Plex or Deezer puts
+  it to their favourites of that group, or how many of the group's seeds'
+  radios play it.
 
 `score = 0.55 × evidence + 0.45 × artist`, times the **source's weight**
 (below). Disliked artists and songs already in the library score 0. An
 artist with songs here the user has never heard scores less: those songs come
 first, in Picked for You. A candidate below `TASTE_MIN_FIT` is dropped. The
-best go first, at most `TASTE_PICKS_PER_ARTIST` per artist across the whole
-cycle. Past 60 % of "You Might Like", a source's songs wait behind the other
-sources' (as spares for songs that fail to download), so every source has
-picks to be judged by.
+best of each taste group go first, the groups taking turns by their share
+(above), at most `TASTE_PICKS_PER_ARTIST` per artist across the whole cycle.
+Without taste groups, past 60 % of "You Might Like" a source's songs wait
+behind the other sources' (as spares for songs that fail to download), so
+every source has picks to be judged by.
 
 | Stage | Without a known taste | With one (`TASTE_MIN_LOVED` songs liked) |
 |---|---|---|
-| Trending charts | `CHART_PICKS` taken in turn from every chart (each song once, two per artist), the artists they already like first | The `CHART_PICKS` that fit best; none if none fit |
-| Popular playlists | `CHART_PICKS` taken in turn from every playlist, the same way | The `CHART_PICKS` that fit best; none if none fit |
-| Songs for "You Might Like" | Last.fm songs similar to the last songs played | `TASTE_PICKS` songs: similar to the seeds, and top songs of Plex's similar artists, ranked together |
+| Trending charts | `CHART_PICKS` taken in turn from every chart (each song once, two per artist), the artists they already like first | The `CHART_PICKS` that fit best, shared by the taste groups (a song's group is its artist's, else the one the chart is named after); none if none fit |
+| Popular playlists | `CHART_PICKS` taken in turn from every playlist, the same way | The same as the charts |
+| Songs for "You Might Like" | Last.fm songs similar to the last songs played | `TASTE_PICKS` songs: like the seeds, and top songs of similar artists, shared by the taste groups |
 | Album completion | The missing songs of albums they love | The same |
 
 ## Learning from what was picked

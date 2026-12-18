@@ -153,6 +153,10 @@ LOCK_FILE = os.path.join(os.path.dirname(DB_PATH), f"{APP_USER_NAME}_trending_lo
 DEEZER_ARL = os.environ.get("DEEZER_ARL", "")
 DISCOGS_TOKEN = os.environ.get("DISCOGS_TOKEN", "")
 LAST_FM_API_KEY = os.environ.get("LAST_FM_API_KEY", "")
+# Set once Last.fm refuses the key itself (similar_sources.lastfm_refused):
+# no more Last.fm calls in this cycle.
+_LASTFM_REFUSED = ''
+TOP_ARTISTS_PER_GROUP = max(1, int(os.environ.get("TOP_ARTISTS_PER_GROUP", "3")))
 DISCORD_ENABLED = os.environ.get("DISCORD_ENABLED", "true").lower() == "true"
 PREFERENCE_CONFIDENCE_THRESHOLD = float(os.environ.get("PREFERENCE_CONFIDENCE_THRESHOLD", "0.95"))  # auto-download once taste confidence reaches this
 MIN_TRACKS_FOR_CONFIDENCE = int(os.environ.get("MIN_TRACKS_FOR_CONFIDENCE", "50"))  # Minimum tracks analyzed to enable auto-download
@@ -1580,7 +1584,7 @@ class MusicAIAnalyzer:
         Unlike get_user_top_artists() (which is an all-time ranking), this only
         considers plays within the last `recency_days` and adds a "freshness"
         bonus for artists whose most recent play is very recent. This is what
-        powers the rotating top-5 Lidarr follow list.
+        powers the rotating Lidarr follow list.
 
         Score formula: (avg_score * 0.4) + (normalized_recent_listens * 0.4) + (freshness * 0.2)
 
@@ -1636,19 +1640,30 @@ class MusicAIAnalyzer:
 
     def get_taste_top_artists(self, limit=5):
         """The user's favourite artists from their taste (taste.py: plays,
-        ratings and skips, the ones played lately first), in the shape of
-        get_recency_weighted_top_artists(): (artist, recent_listen_count,
-        avg_score, artist_score, most_recent_played). Empty while the taste
-        isn't known well enough."""
+        ratings and skips, the ones played lately first): the
+        TOP_ARTISTS_PER_GROUP favourites of each of their taste groups, or,
+        for a user whose songs fall in no group, their `limit` favourites. In
+        the shape of get_recency_weighted_top_artists(): (artist,
+        recent_listen_count, avg_score, artist_score, most_recent_played).
+        Empty while the taste isn't known well enough."""
         if not self.taste_ready():
             return []
         profile = self.taste
+        if profile.groups:
+            keys = list(dict.fromkeys(k for ks in profile.top_artists(TOP_ARTISTS_PER_GROUP).values() for k in ks))
+        else:
+            keys = profile.favourites(limit)
         top = []
-        for key in profile.favourites(limit):
+        for key in keys:
             liking = profile.artists.get(key, 0.0)
             score = round(liking * profile.lately.get(key, 0.4), 3)
             top.append((profile.names.get(key, key), 0, round(liking, 3), score, 0))
-        logger.info(f"Top {len(top)} artists from this user's taste: {[(a[0], a[3]) for a in top]}")
+        if profile.groups:
+            logger.info("Top artists of each taste group: " + "; ".join(
+                f"{g}: {', '.join(profile.names.get(k, k) for k in ks) or '-'}"
+                for g, ks in profile.top_artists(TOP_ARTISTS_PER_GROUP).items()))
+        else:
+            logger.info(f"Top {len(top)} artists from this user's taste: {[(a[0], a[3]) for a in top]}")
         return top
 
     def _lidarr_find_artist(self, artist_name, lidarr_url, headers):
@@ -1664,10 +1679,22 @@ class MusicAIAnalyzer:
             results = resp.json()
             if not results:
                 return None
-            # Lidarr search results wrap the artist metadata under `artist`.
-            # Normalize that shape so add/monitor receives foreignArtistId.
-            result = results[0]
-            return result.get('artist', result) if isinstance(result, dict) else None
+            # Lidarr's search mixes artists and albums, the artist metadata
+            # under `artist`, and its first result is often another act (an
+            # album named after the artist, a namesake): only an artist of
+            # exactly this name is taken, else none.
+            import taste
+            want = taste.artist_key(artist_name)
+            for result in results:
+                if not isinstance(result, dict):
+                    continue
+                artist = result.get('artist') if isinstance(result.get('artist'), dict) else result
+                if 'album' in result and 'artist' not in result:
+                    continue
+                if taste.artist_key(artist.get('artistName')) == want:
+                    return artist
+            logger.info(f"[LIDARR] No artist named exactly '{artist_name}' in Lidarr's search; not followed")
+            return None
         except Exception as e:
             logger.warning(f"[LIDARR] Error searching for {artist_name}: {e}")
             return None
@@ -1676,7 +1703,7 @@ class MusicAIAnalyzer:
         """
         Ensure an artist exists in Lidarr and is monitored with monitorNewItems='all'.
         Adds the artist if missing, or re-enables monitoring if it already exists but
-        was previously unmonitored (e.g. it was evicted from the top-5 before).
+        was previously unmonitored (e.g. it was evicted from the top artists before).
 
         Returns: (foreign_artist_id, lidarr_artist_id) on success, (None, None) on failure.
         """
@@ -1763,7 +1790,7 @@ class MusicAIAnalyzer:
 
     def _lidarr_unmonitor_artist(self, artist_name, lidarr_artist_id, foreign_artist_id, lidarr_url, headers):
         """
-        Stop monitoring an artist that's been evicted from the top-5 (does NOT delete
+        Stop monitoring an artist that's been evicted from the top artists (does NOT delete
         the artist or any already-downloaded files - just stops watching for new releases).
         """
         try:
@@ -1791,7 +1818,7 @@ class MusicAIAnalyzer:
             put_url = f"{lidarr_url}/api/v1/artist/{lookup_id}"
             put_resp = requests.put(put_url, headers=headers, json=existing, timeout=15)
             if put_resp.status_code in (200, 202):
-                logger.info(f"[LIDARR] ⤵ Unmonitored (evicted from top-5): {artist_name}")
+                logger.info(f"[LIDARR] ⤵ Unmonitored (no longer a top artist): {artist_name}")
                 return True
             else:
                 logger.warning(f"[LIDARR] Failed to unmonitor {artist_name}: {put_resp.status_code} - {put_resp.text[:200]}")
@@ -1802,7 +1829,7 @@ class MusicAIAnalyzer:
             return False
 
     def enforce_top_artist_monitoring(self, user_index=0):
-        """Keep Lidarr monitoring exactly the artists in the users' top-N lists.
+        """Keep Lidarr monitoring exactly the artists in the users' top artist lists.
 
         Lidarr adds an artist whenever it identifies that artist's files in
         one of its root folders, and with a monitoring default other than
@@ -1852,10 +1879,10 @@ class MusicAIAnalyzer:
 
     def sync_top_artists_to_lidarr(self, top_n=None, recency_days=30, min_artist_score=0.6, user_index=0):
         """
-        Keep exactly `top_n` artists followed in Lidarr at all times: the user's
-        favourite artists from their taste (get_taste_top_artists), or, while the
-        taste isn't known well enough, the artists of their RECENT listening.
-        Artists compete for these slots: as a new artist climbs into the top N,
+        Keep the user's top artists followed in Lidarr: the favourites of each
+        of their taste groups (get_taste_top_artists), or, while the taste isn't
+        known well enough, the `top_n` artists of their RECENT listening.
+        Artists compete for these slots: as a new artist climbs into the top,
         whichever currently-followed artist has fallen the furthest is evicted
         (unmonitored in Lidarr, but its already-downloaded music is left alone).
         It runs in each user's download cycle, so the list changes once a cycle.
@@ -1863,7 +1890,7 @@ class MusicAIAnalyzer:
         Returns: Dict with statistics {'top_artists': [...], 'added': int, 'evicted': int,
                                         'unchanged': int, 'errors': int}
         """
-        top_n = min(top_n if top_n is not None else TOP_ARTIST_LIMIT, TOP_ARTIST_LIMIT)
+        top_n = min(top_n if top_n is not None else TOP_ARTIST_LIMIT, TOP_ARTIST_LIMIT)    # without taste groups
         stats = {'top_artists': [], 'added': 0, 'evicted': 0, 'unchanged': 0, 'errors': 0}
 
         instance = _lidarr_for_user(user_index)
@@ -1881,7 +1908,7 @@ class MusicAIAnalyzer:
                 limit=top_n, recency_days=recency_days, score_threshold=min_artist_score
             )
         if not new_top:
-            logger.info("[LIDARR] No recently-active artists found; leaving current top-5 as-is")
+            logger.info("[LIDARR] No recently-active artists found; leaving the followed artists as they are")
             return stats
 
         new_top_names = {a[0] for a in new_top}
@@ -1897,7 +1924,7 @@ class MusicAIAnalyzer:
         to_evict = set(currently_followed.keys()) - new_top_names
         to_keep = new_top_names & set(currently_followed.keys())
 
-        logger.info(f"[LIDARR] Top-{top_n} rotation: keep {len(to_keep)}, add {len(to_add)}, evict {len(to_evict)}")
+        logger.info(f"[LIDARR] Top artists rotation: keep {len(to_keep)}, add {len(to_add)}, evict {len(to_evict)}")
 
         # 3. Evict artists that fell out of the top N (unmonitor only, files
         # untouched). One Lidarr can follow several users' top artists: an
@@ -1911,7 +1938,7 @@ class MusicAIAnalyzer:
                 or (info.get('foreign_artist_id') and row['foreign_artist_id'] == info.get('foreign_artist_id'))
                 or row['artist_name'].casefold() == artist_name.casefold() for row in rows)]
             if still_followed_by:
-                logger.info(f"[LIDARR] {artist_name} leaves this user's top {top_n} but stays monitored: "
+                logger.info(f"[LIDARR] {artist_name} leaves this user's top artists but stays monitored: "
                             f"{', '.join(still_followed_by)} still follow(s) it")
                 success = True
             else:
@@ -1962,7 +1989,7 @@ class MusicAIAnalyzer:
         conn.close()
 
         logger.info(
-            f"[LIDARR] Top-{top_n} rotation complete: {stats['added']} added, "
+            f"[LIDARR] Top artists rotation complete: {stats['added']} added, "
             f"{stats['evicted']} evicted, {stats['unchanged']} unchanged, {stats['errors']} errors"
         )
         logger.info(f"[LIDARR] Currently following: {sorted(new_top_names)}")
@@ -2127,8 +2154,10 @@ class MusicAIAnalyzer:
         
         Returns: List of track recommendations
         """
-        if not LAST_FM_API_KEY:
-            logger.info("Last.FM API key not configured; trying public web fallback")
+        global _LASTFM_REFUSED
+        if not LAST_FM_API_KEY or _LASTFM_REFUSED:
+            if not LAST_FM_API_KEY:
+                logger.info("Last.FM API key not configured; trying public web fallback")
             return self._get_similar_tracks_from_deezer(artist, title, limit)
         
         recommendations = []
@@ -2180,6 +2209,12 @@ class MusicAIAnalyzer:
                 try:
                     similar_tracks = network.get_track(candidate, title_str).get_similar(limit=limit)
                 except Exception as lookup_error:
+                    import similar_sources
+                    refused, why = similar_sources.lastfm_refused(lookup_error)
+                    if refused:
+                        _LASTFM_REFUSED = why
+                        logger.warning(f"⚠️ Last.FM refuses MusicAI's key ({why}); not asked again this cycle")
+                        return self._get_similar_tracks_from_deezer(artist_str, title_str, limit)
                     logger.debug(f"Last.FM lookup failed for artist variant '{candidate}': {lookup_error}")
                     continue
                 if similar_tracks:
@@ -2914,28 +2949,22 @@ class MusicAIAnalyzer:
                 return self._get_similar_tracks_from_lastfm_web(artist, title, limit)
 
             seed = matches[0]
-            related = requests.get(
-                f"https://api.deezer.com/track/{seed['id']}/related",
+            # Deezer's public API has no songs like a song: the top songs of
+            # the artists it lists as related stand in for them.
+            related_tracks = []
+            related_artists = requests.get(
+                f"https://api.deezer.com/artist/{seed['artist']['id']}/related",
                 timeout=20,
             )
-            related_tracks = related.json().get('data', []) if related.ok else []
-
-            # Deezer sometimes has no track-level neighbors. In that case use
-            # related artists and their public top tracks instead.
-            if not related_tracks:
-                related_artists = requests.get(
-                    f"https://api.deezer.com/artist/{seed['artist']['id']}/related",
+            for related_artist in (related_artists.json().get('data', []) if related_artists.ok else [])[:5]:
+                top_response = requests.get(
+                    f"https://api.deezer.com/artist/{related_artist['id']}/top",
+                    params={'limit': min(5, limit)},
                     timeout=20,
                 )
-                for related_artist in (related_artists.json().get('data', []) if related_artists.ok else [])[:5]:
-                    top_response = requests.get(
-                        f"https://api.deezer.com/artist/{related_artist['id']}/top",
-                        params={'limit': min(5, limit)},
-                        timeout=20,
-                    )
-                    related_tracks.extend(top_response.json().get('data', []) if top_response.ok else [])
-                    if len(related_tracks) >= limit:
-                        break
+                related_tracks.extend(top_response.json().get('data', []) if top_response.ok else [])
+                if len(related_tracks) >= limit:
+                    break
 
             recommendations = []
             seen = set()
@@ -3242,7 +3271,8 @@ class MusicAIAnalyzer:
                 except Exception as exc:
                     logger.debug(f"This user's music section not read: {exc}")
             profile = taste.from_plex(PLEX_USERNAME or APP_USER_NAME, songs, admin, section, is_admin,
-                                      user_server=user_server, user_section=user_section)
+                                      user_server=user_server, user_section=user_section,
+                                      related=self.similar_songs().related_artists)
             profile.weights = taste.source_weights(DB_PATH, profile)
             taste.save_summary(profile, os.path.dirname(DB_PATH))
         except Exception as e:
@@ -3252,7 +3282,10 @@ class MusicAIAnalyzer:
         logger.info(f"🎯 Taste of {APP_USER_NAME}: {summary['loved_songs']} loved song(s); favourites: "
                     f"{', '.join(summary['favourite_artists'][:8]) or 'none yet'}")
         logger.info(f"🎯 Styles: {', '.join(summary['styles'][:6]) or '-'}; moods: {', '.join(summary['moods'][:6]) or '-'}")
-        logger.info(f"🎯 Artists to discover (Plex lists them with the favourites): "
+        for g in summary.get('groups') or []:
+            logger.info(f"🎯 Group {g['group']}: {g['share']:.0%} of what they like ({g['liked_songs']} songs); "
+                        f"top artists: {', '.join(g['top_artists']) or '-'}")
+        logger.info(f"🎯 Artists to discover (Plex and Deezer list them with the favourites): "
                     f"{', '.join(summary['similar_artists'][:8]) or 'none'}")
         logger.info(f"🎯 Weight of each source, from how its earlier picks went: {summary['source_weights']}")
         return profile
@@ -3288,14 +3321,15 @@ class MusicAIAnalyzer:
 
     def download_taste_picks(self, limit=None):
         """Songs picked from this user's taste, ranked together (taste.rank):
-        songs like their loved songs (Last.fm, Deezer) and the most popular
-        songs of the artists Plex lists with their favourites. The best `limit`
-        that download go in "You Might Like". Returns how many downloaded."""
+        songs like their loved songs (Last.fm, YouTube Music's song radio,
+        Deezer's artist radio) and the most popular songs of the artists Plex
+        and Deezer list with their favourites, each taste group taking its
+        share. The best `limit` that download go in "You Might Like". Returns
+        how many downloaded."""
         import taste
         limit = limit or TASTE_PICKS
         p = self.taste
-        candidates = taste.similar_song_candidates(
-            p, lambda artist, title: self.get_similar_tracks_from_lastfm(artist, title, limit=10))
+        candidates = taste.similar_song_candidates(p, self.similar_songs())
         candidates += taste.artist_candidates(p, taste.deezer_top_tracks)
         # Twice as many as wanted, so songs that fail to download or are found
         # in the library after all leave no gap; past 60 % of the places, a
@@ -3304,11 +3338,27 @@ class MusicAIAnalyzer:
         picks = taste.rank(p, candidates, 2 * limit, self._picked(), per_source=-(-limit * 3 // 5))
         logger.info(f"🎯 {len(picks)} song(s) picked from {len(candidates)} candidate(s) for {APP_USER_NAME}:")
         for pick in picks:
-            logger.info(f"   {pick['confidence']:.2f}  {pick['artist']} - {pick['title']}  ({pick['reason']})")
+            group = f" [{pick['group']}]" if pick.get('group') else ''
+            logger.info(f"   {pick['confidence']:.2f}  {pick['artist']} - {pick['title']}{group}  "
+                        f"({pick['reason']}; {pick.get('source')})")
         if not picks:
             return 0
         return len(self.download_recommended_music(picks, preference_confidence=0.0, playlist='similar',
                                                    limit=len(picks), max_downloads=limit) or [])
+
+    def similar_songs(self):
+        """The lookup of songs like a loved song for this cycle
+        (similar_sources.SimilarSongs): Last.fm's, while it answers,
+        YouTube Music's song radio and Deezer's artist radio."""
+        import similar_sources
+        if getattr(self, '_similar_songs', None) is None:
+            def lastfm(artist, title):
+                if not LAST_FM_API_KEY or _LASTFM_REFUSED:
+                    return []
+                found = self.get_similar_tracks_from_lastfm(artist, title, limit=10)
+                return [r for r in found or [] if r.get('source') == 'lastfm_similar']
+            self._similar_songs = similar_sources.SimilarSongs(lastfm=lastfm)
+        return self._similar_songs
 
     def download_recommended_music(self, recommendations, preference_confidence=1.0,  target_dir=None,
                                    playlist=None, limit=10, max_downloads=None):
@@ -5174,7 +5224,8 @@ def _stage_popular_playlists(analyzer, cycle_stats: dict) -> None:
 
 
 def _download_top_artists_directly(analyzer, cycle_stats: dict) -> None:
-    top_artists = analyzer.get_user_top_artists(limit=TOP_ARTIST_LIMIT, score_threshold=0.6)
+    top_artists = [(name, 0, liking, liking, 0) for name, _n, liking, _s, _t in analyzer.get_taste_top_artists(
+        limit=TOP_ARTIST_LIMIT)] or analyzer.get_user_top_artists(limit=TOP_ARTIST_LIMIT, score_threshold=0.6)
     if not top_artists:
         logger.info("No top artists found in listening history")
         return
@@ -5185,7 +5236,7 @@ def _download_top_artists_directly(analyzer, cycle_stats: dict) -> None:
 
 
 def _stage_top_artists(analyzer, cycle_stats: dict, user_index: int) -> None:
-    _log_banner("🎤 TOP 5 ARTISTS ROTATION & DOWNLOAD 🎤")
+    _log_banner("🎤 TOP ARTISTS OF EACH TASTE GROUP: ROTATION & DOWNLOAD 🎤")
     try:
         if not (LIDARR_URLS and LIDARR_API_KEYS):
             logger.info("Lidarr not configured, downloading top artists directly")
@@ -5197,14 +5248,15 @@ def _stage_top_artists(analyzer, cycle_stats: dict, user_index: int) -> None:
             stats = analyzer.sync_top_artists_to_lidarr(
                 top_n=TOP_ARTIST_LIMIT, recency_days=30, min_artist_score=0.6, user_index=user_index,
             )
-            logger.info(f"✓ Lidarr top-5 sync: {stats['added']} added, {stats['evicted']} evicted, {stats['unchanged']} unchanged")
+            logger.info(f"✓ Lidarr top artists sync: {stats['added']} added, {stats['evicted']} evicted, "
+                        f"{stats['unchanged']} unchanged")
             if stats['top_artists']:
                 logger.info(f"✓ Currently following: {stats['top_artists']}")
             else:
                 logger.info("No recently-active artists qualified; falling back to direct top-artist downloads")
                 _download_top_artists_directly(analyzer, cycle_stats)
         except Exception as exc:
-            logger.warning(f"Error syncing top 5 artists to Lidarr: {str(exc)[:100]}")
+            logger.warning(f"Error syncing the top artists to Lidarr: {str(exc)[:100]}")
             _download_top_artists_directly(analyzer, cycle_stats)
         # Runs whatever the rotation did, so anything Lidarr added on its own
         # since the last cycle is unmonitored again.

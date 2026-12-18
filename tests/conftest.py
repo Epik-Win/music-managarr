@@ -142,3 +142,14 @@ def no_lyrics_lookups(monkeypatch):
     """Downloads look up lyrics on LRCLIB; never from a test (the lyrics
     tests switch it back on with a fake LRCLIB)."""
     monkeypatch.setenv('LYRICS_ENABLED', 'false')
+
+
+@pytest.fixture(autouse=True)
+def no_similar_song_services(monkeypatch):
+    """Songs like a loved song also come from YouTube Music and Deezer; tests
+    must not reach them. Tests of those lookups call the originals with
+    stand-ins of their own (test_similar_sources.py)."""
+    import similar_sources
+    monkeypatch.setattr(similar_sources.SimilarSongs, 'song_radio', lambda self, artist, title, limit=0: [])
+    monkeypatch.setattr(similar_sources.SimilarSongs, 'artist_radio', lambda self, artist, limit=0: [])
+    monkeypatch.setattr(similar_sources.SimilarSongs, 'related_artists', lambda self, name, limit=0: [])

@@ -21,7 +21,8 @@ going through a Mullvad VPN tunnel inside the container.
   moods of their favourites, and Plex's sonic analysis. One judgment is used
   everywhere. See [docs/taste.md](docs/taste.md).
 - **New music that fits.** Each cycle completes albums in the library,
-  fulfils queued requests, follows each user's top artists in Lidarr, and
+  fulfils queued requests, follows the top artists of each of a user's
+  taste groups (rap, rock & pop, soundtracks...) in Lidarr, and
   downloads songs picked for that user: songs like the ones they love, the
   most popular songs of the artists Plex lists with their favourites, and
   only those trending (Billboard by genre, TikTok, Spotify) or popular
@@ -125,12 +126,13 @@ interrupted night carries on with the users still due. A user's cycle:
    users who played lately). Plex being unreachable is not a skip: the worker exits so the
    manager retries.
 3. **Album completion**, **trending**, **queued Discord requests**,
-   **popular Spotify playlists**, **top artists** (the user's favourite
-   artists from their taste, followed in Lidarr), and
-   **songs picked from their taste** (similar to their loved songs on
-   Last.fm and Deezer, and top songs of the artists Plex lists with their
-   favourites). Once a user's taste is known, trending charts and popular
-   playlists keep only the songs that fit it, best first. They always leave
+   **popular Spotify playlists**, **top artists** (the `TOP_ARTISTS_PER_GROUP`
+   favourites of each of the user's taste groups, followed in Lidarr), and
+   **songs picked from their taste** (songs like their loved songs from
+   YouTube Music's song radio, Deezer's artist radio and Last.fm, and top
+   songs of the artists Plex and Deezer list with their favourites). Once a
+   user's taste is known, trending charts and popular playlists keep only the
+   songs that fit it, and every taste group gets its share of the picks. They always leave
    out artists the user clearly doesn't like: one of their
    songs rated 1★ or less and none 3★ or more, or five or more of their songs
    in the library for a month and none ever played. Album completion is for
@@ -312,7 +314,11 @@ and `tests/conftest.py` points `DATA_DIR` at a temporary folder.
   forever; only plays count as activity.
 - **Lidarr monitors only top artists.** "Monitored" means "download
   everything this artist releases", and with the whole library in Lidarr's
-  root it would otherwise follow every artist it recognises.
+  root it would otherwise follow every artist it recognises. An artist is
+  followed only when Lidarr's search finds one of exactly that name.
+- **Picks by taste group.** Ranked as one list, the songs like the biggest
+  kind of music a user likes would take every place, so each group (from
+  Plex's genres) has its own seeds, similar artists and share of the picks.
 - **Lidarr is album-only.** It has no single-song download, so songs always
   go through deemix, SoundCloud or yt-dlp.
 - **Spotify without its API.** The developer API gates the useful endpoints

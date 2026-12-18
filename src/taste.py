@@ -16,11 +16,22 @@ MusicAI:
   ones fill each user's "Picked for You" playlist with songs they have not
   heard yet (`picked_for_you`).
 
+**Taste groups.** A listener rarely likes one kind of music: someone can love
+rap, rock and video game soundtracks at once. Every song is put in a group by
+the genres Plex lists for its album, else its artist (`group_of_genres`: "Rap
+& hip-hop", "Rock & pop", "Classical & soundtracks"...); a liked song without
+genres goes where most of the songs that sound like it (sonic analysis) are.
+A group the user likes at least TASTE_GROUP_MIN_SONGS songs of, making at
+least TASTE_GROUP_MIN_SHARE of what they like, is one of their groups. Each
+group gets its own seeds, its own similar artists and its own share of every
+cycle's picks, in proportion to how much the user likes it and at least one
+place each, so the biggest group can't take every place. The artists Lidarr
+follows for the user are the TOP_ARTISTS_PER_GROUP favourites of each group.
+
 Every candidate a cycle finds on its own (similar songs, similar artists,
 trending charts, popular playlists) is scored against the profile (`fit`):
 songs by artists the user dislikes and songs that do not fit are dropped, and
-the best are downloaded, a few per artist and no source taking every place
-(`rank`). Each pick is written down with where it came from (`picks` table);
+the best of each group are downloaded, a few per artist (`rank`). Each pick is written down with where it came from (`picks` table);
 how the user took to earlier picks from each source (loved, played, never
 played, skipped, rated low, deleted) weighs that source's next picks
 (`source_weights`).
@@ -57,6 +68,11 @@ MIN_LOVED = max(1, int(_env_float('TASTE_MIN_LOVED', 10)))
 SEEDS = max(1, int(_env_float('TASTE_SEEDS', 25)))
 SEEDS_PER_ARTIST = 2
 FAVOURITES_READ = 40              # favourite artists whose Plex metadata is read
+FAVOURITES_PER_GROUP = 10         # ... and of each taste group
+GROUP_MIN_SONGS = max(1, int(_env_float('TASTE_GROUP_MIN_SONGS', 10)))
+GROUP_MIN_SHARE = _env_float('TASTE_GROUP_MIN_SHARE', 0.03)
+TOP_ARTISTS_PER_GROUP = max(1, int(_env_float('TOP_ARTISTS_PER_GROUP', 3)))
+SONIC_GROUP_LOOKUPS = 300         # liked songs without genres placed by sound, at most
 MIN_FIT = _env_float('TASTE_MIN_FIT', 0.35)
 PICKS_PER_ARTIST = max(1, int(_env_float('TASTE_PICKS_PER_ARTIST', 2)))
 SONIC_DISTANCE = _env_float('SONIC_MAX_DISTANCE', 0.3)
@@ -69,12 +85,48 @@ DISLIKED_RATING, LIKED_RATING = 2, 6           # Plex ratings: 1★ and 3★
 UNPLAYED_ARTIST_SONGS, UNPLAYED_ARTIST_DAYS = 5, 30
 
 # Where a pick came from; each source's picks are judged on their own.
-SIMILAR_SONG = 'similar_song'           # Last.fm / Deezer: songs like a loved song
+SIMILAR_SONG = 'similar_song'           # Last.fm: songs like a loved song
+SONG_RADIO = 'song_radio'               # YouTube Music: the radio of a loved song
+ARTIST_RADIO = 'artist_radio'           # Deezer: the radio of a loved song's artist
 SIMILAR_ARTIST = 'similar_artist'       # Plex's similar artists of the favourites
 TRENDING = 'trending'
 POPULAR_PLAYLIST = 'popular_playlist'
 ALBUM_COMPLETION = 'album_completion'
-SOURCES = (SIMILAR_SONG, SIMILAR_ARTIST, TRENDING, POPULAR_PLAYLIST, ALBUM_COMPLETION)
+SOURCES = (SIMILAR_SONG, SONG_RADIO, ARTIST_RADIO, SIMILAR_ARTIST, TRENDING, POPULAR_PLAYLIST, ALBUM_COMPLETION)
+LOOKUP_SOURCES = {'lastfm_similar': SIMILAR_SONG, 'ytmusic_radio': SONG_RADIO, 'deezer_artist_radio': ARTIST_RADIO}
+
+# (group, words of a genre that put a song in it). A genre such as "Pop/Rock"
+# or "Rap/Hip Hop/Latin Music" is read part by part, the first part that names
+# a group deciding; each part is tried against the groups in this order.
+GROUPS = (
+    ('Rap & hip-hop', ('rap', 'hip hop', 'hip-hop', 'hiphop', 'trap', 'grime', 'drill')),
+    ('Classical & soundtracks', ('classical', 'film', 'game', 'score', 'soundtrack', 'stage & screen',
+                                 'orchestral', 'opera', 'new age', 'avant-garde', 'anime')),
+    ('Electronic & dance', ('electro', 'dance', 'house', 'techno', 'trance', 'edm', 'dubstep', 'drum',
+                            'ambient')),
+    ('R&B & soul', ('r&b', 'rnb', 'soul', 'funk', 'disco')),
+    ('Jazz, blues & vocal', ('jazz', 'blues', 'vocal', 'easy listening', 'swing', 'lounge')),
+    ('Country & folk', ('country', 'folk', 'bluegrass', 'americana')),
+    ('Latin & world', ('latin', 'reggae', 'international', 'world', 'african', 'asian', 'k-pop', 'j-pop',
+                       'afro', 'french', 'arab')),
+    ('Religious', ('religious', 'gospel', 'christian', 'worship')),
+    ('Holiday', ('holiday', 'christmas')),
+    ('Rock & pop', ('rock', 'pop', 'alternative', 'metal', 'punk', 'grunge', 'indie')),
+)
+
+
+def group_of_genres(genres: Iterable[str]) -> Optional[str]:
+    """The taste group of a song with these genres (its album's first, then
+    its artist's), or None when none names one."""
+    for genre in genres or ():
+        for part in re.split(r'[/,;|]', str(genre or '')):
+            part = part.strip().casefold()
+            if not part:
+                continue
+            for name, words in GROUPS:
+                if any(w in part for w in words):
+                    return name
+    return None
 
 
 def for_you_enabled() -> bool:
@@ -116,6 +168,8 @@ class Song:
     added: float = 0.0
     album_rating: float = 0.0     # the user's rating of the album, 0–10
     path: str = ''                # its file, as MusicAI sees it
+    album_ref: str = ''           # Plex ratingKey of the album
+    genres: Tuple[str, ...] = ()  # Plex's genres of its album, then of its artist
 
 
 def _epoch(value) -> float:
@@ -150,6 +204,7 @@ def song_from_plex(track, features: Optional[dict] = None) -> Optional[Song]:
         added=_epoch(f.get('date_added', getattr(track, 'addedAt', None))),
         album_rating=float(f.get('album_rating') or 0),
         path=file_of(track),
+        album_ref=str(getattr(track, 'parentRatingKey', '') or ''),
     )
 
 
@@ -326,6 +381,12 @@ class Profile:
     disliked: Set[str] = field(default_factory=set)              # no more downloads of theirs
     passed_over: Set[str] = field(default_factory=set)           # disliked only for songs never played
     weights: Dict[str, float] = field(default_factory=dict)      # source → weight of its picks
+    song_group: Dict[str, str] = field(default_factory=dict)     # Plex key → taste group
+    artist_group: Dict[str, str] = field(default_factory=dict)   # artist_key → the group of most of their songs
+    groups: Dict[str, float] = field(default_factory=dict)       # the user's groups → share of what they like
+    group_songs: Dict[str, int] = field(default_factory=dict)    # group → songs they like in it
+    seed_group: Dict[str, str] = field(default_factory=dict)     # seed's Plex key → its group
+    similar_group: Dict[str, str] = field(default_factory=dict)  # similar artist → the group it is similar in
 
     @property
     def loved(self) -> List[str]:
@@ -347,6 +408,41 @@ class Profile:
         liked = [a for a, v in self.artists.items() if v >= 0.3]
         return sorted(liked, key=lambda a: -self.artists[a] * self.lately.get(a, 0.4))[:limit]
 
+    def group_for(self, cand: dict) -> Optional[str]:
+        """A candidate's taste group: the one it was found for, else its
+        artist's, else the one its chart or playlist is named after."""
+        if cand.get('group'):
+            return cand['group']
+        ak = artist_key(cand.get('artist'))
+        return (self.artist_group.get(ak) or self.similar_group.get(ak)
+                or group_of_genres([_list_of(cand).replace('From popular playlist:', '')]))
+
+    def top_artists(self, per_group: int = TOP_ARTISTS_PER_GROUP) -> Dict[str, List[str]]:
+        """Each of the user's groups' favourite artists (artist_keys), best
+        first: the ones they like, the ones played lately first."""
+        out: Dict[str, List[str]] = {}
+        for group in self.groups:
+            liked = [a for a, v in self.artists.items() if v >= 0.3 and self.artist_group.get(a) == group]
+            out[group] = sorted(liked, key=lambda a: -self.artists[a] * self.lately.get(a, 0.4))[:per_group]
+        return out
+
+    def quotas(self, places: int) -> Dict[str, int]:
+        """How many of `places` each group gets: one each first (the biggest
+        groups first while places last), the rest in proportion to their share."""
+        order = sorted(self.groups, key=lambda g: -self.groups[g])
+        quota = {g: 0 for g in order}
+        for g in order[:places]:
+            quota[g] = 1
+        rest = places - sum(quota.values())
+        if rest > 0 and order:
+            exact = {g: self.groups[g] * rest for g in order}
+            for g in order:
+                quota[g] += int(exact[g])
+            left = places - sum(quota.values())
+            for g in sorted(order, key=lambda g: -(exact[g] - int(exact[g])))[:left]:
+                quota[g] += 1
+        return quota
+
     def owns(self, artist: str, title: str) -> bool:
         return song_key(artist, title) in self.index
 
@@ -361,6 +457,9 @@ class Profile:
             'similar_artists': [self.names.get(a, a) for a in top(self.similar, 15)],
             'seeds': [f"{s.artist} - {s.title}" for s in self.seeds],
             'source_weights': {k: round(v, 2) for k, v in sorted(self.weights.items())},
+            'groups': [{'group': g, 'share': round(share, 3), 'liked_songs': self.group_songs.get(g, 0),
+                        'top_artists': [self.names.get(a, a) for a in self.top_artists()[g]]}
+                       for g, share in sorted(self.groups.items(), key=lambda x: -x[1])],
         }
 
 
@@ -375,14 +474,18 @@ def _normalised(weights: Dict[str, float]) -> Dict[str, float]:
 def build(user: str, songs: Sequence[Song], events: Sequence[Tuple[str, float, str, str]] = (),
           now: Optional[float] = None, artist_info: Optional[ArtistInfo] = None,
           listens: Optional[Dict[str, object]] = None, kept: Iterable[str] = (),
-          requested: Iterable[Tuple[str, str]] = (), artist_ratings: Optional[Dict[str, float]] = None) -> Profile:
+          requested: Iterable[Tuple[str, str]] = (), artist_ratings: Optional[Dict[str, float]] = None,
+          neighbours: Optional[Callable[[str], List[Tuple[str, float]]]] = None,
+          related: Optional[Callable[[str], List[str]]] = None) -> Profile:
     """The user's profile from their songs (with their own plays, skips and
     ratings), their play history: (Plex key, when, artist, title) per play,
     their tracked listens ({Plex key: listening.Heard}), the Plex keys of the
     songs in their own playlists, the (artist, title) of the songs they asked
     for, and their artist ratings ({artist Plex key: rating}). A play of a
     song Plex has since re-added under a new key is matched to the song by
-    artist and title."""
+    artist and title. `neighbours(key)` ([(Plex key, distance)], sonic
+    analysis) places liked songs without genres in a taste group;
+    `related(artist name)` adds another service's similar artists to Plex's."""
     now = time.time() if now is None else now
     p = Profile(user=user)
     for s in songs:
@@ -461,21 +564,41 @@ def build(user: str, songs: Sequence[Song], events: Sequence[Tuple[str, float, s
         p.artists[ak] = round(value, 4)
         p.lately[ak] = round(0.4 + 0.6 * (1 - math.exp(-lately[ak] / 5)), 4)
 
+    _place_in_groups(p, songs, neighbours)
+
     # Seeds: the loved songs, the ones loved lately first, a few per artist;
-    # songs the user likes fill the places the loved ones leave.
+    # songs the user likes fill the places the loved ones leave. With taste
+    # groups, each group has its own, as many as its share of SEEDS (two at
+    # least).
     per_artist: Counter = Counter()
-    for s in sorted((p.by_key[k] for k in p.liked), key=lambda s: (p.songs[s.key] < LOVED, -seed_order[s.key])):
-        ak = artist_key(s.artist)
-        if per_artist[ak] < SEEDS_PER_ARTIST:
-            per_artist[ak] += 1
-            p.seeds.append(s)
-            if len(p.seeds) >= SEEDS:
+    ordered = sorted((p.by_key[k] for k in p.liked), key=lambda s: (p.songs[s.key] < LOVED, -seed_order[s.key]))
+    wanted = ({g: max(2, round(SEEDS * share)) for g, share in p.groups.items()} if p.groups
+              else {None: SEEDS})
+    for group, count in sorted(wanted.items(), key=lambda x: -p.groups.get(x[0], 1.0)):
+        chosen = 0
+        for s in ordered:
+            if chosen >= count:
                 break
+            if group is not None and p.song_group.get(s.key) != group:
+                continue
+            ak = artist_key(s.artist)
+            if per_artist[ak] < SEEDS_PER_ARTIST and s not in p.seeds:
+                per_artist[ak] += 1
+                p.seeds.append(s)
+                chosen += 1
+                if group is not None:
+                    p.seed_group[s.key] = group
 
     refs = _artist_refs(songs)
     favourites = p.favourites(FAVOURITES_READ)
     if artist_info:
-        similar: Dict[str, float] = defaultdict(float)
+        # Similar artists are gathered per taste group, from that group's
+        # favourites, and weighed within it: the artists like a small group's
+        # favourites count as much there as the biggest group's do in theirs.
+        by_group: Dict[Optional[str], List[str]] = {None: favourites}
+        if p.groups:
+            by_group = {g: [a for a in p.favourites(len(p.artists)) if p.artist_group.get(a) == g]
+                        [:FAVOURITES_PER_GROUP] for g in p.groups}
         styles: Dict[str, float] = defaultdict(float)
         moods: Dict[str, float] = defaultdict(float)
         for ak in favourites:
@@ -487,16 +610,76 @@ def build(user: str, songs: Sequence[Song], events: Sequence[Tuple[str, float, s
                 styles[tag] += weight / len(info['styles'])
             for tag in info.get('moods') or []:
                 moods[tag] += weight / len(info['moods'])
-            listed = info.get('similar') or []
-            for i, name in enumerate(listed):
-                other = artist_key(name)
-                if other and other != ak:
-                    similar[other] += weight * (1 - 0.5 * i / len(listed))
-                    p.names.setdefault(other, name)
-                    p.similar_via.setdefault(other, []).append(p.names.get(ak, ak))
         p.styles, p.moods = _normalised(styles), _normalised(moods)
-        p.similar = _normalised({k: v for k, v in similar.items() if _new_to(p, k)})
+        for group, favs in by_group.items():
+            similar: Dict[str, float] = defaultdict(float)
+            for ak in favs:
+                info = artist_info(refs[ak]) if ak in refs else None
+                listed = list((info or {}).get('similar') or [])
+                if related is not None:
+                    listed += [n for n in related(p.names.get(ak, ak)) or []
+                               if artist_key(n) not in {artist_key(x) for x in listed}]
+                weight = p.artists[ak] * p.lately.get(ak, 0.4)
+                for i, name in enumerate(listed):
+                    other = artist_key(name)
+                    if other and other != ak:
+                        similar[other] += weight * (1 - 0.5 * i / len(listed))
+                        p.names.setdefault(other, name)
+                        via = p.similar_via.setdefault(other, [])
+                        if p.names.get(ak, ak) not in via:
+                            via.append(p.names.get(ak, ak))
+            for other, value in _normalised({k: v for k, v in similar.items() if _new_to(p, k)}).items():
+                if value > p.similar.get(other, 0.0):
+                    p.similar[other] = value
+                    if group is not None:
+                        p.similar_group[other] = group
     return p
+
+
+def _place_in_groups(p: Profile, songs: Sequence[Song],
+                     neighbours: Optional[Callable[[str], List[Tuple[str, float]]]]) -> None:
+    """Every song's taste group from its genres, a liked song without any by
+    the songs that sound most like it; each artist's group (where most of
+    their liked songs are, else most of their songs); and the user's groups:
+    those with GROUP_MIN_SONGS liked songs making GROUP_MIN_SHARE of what
+    they like, with their share of it (the liking of their songs, recent
+    plays counting most)."""
+    for s in songs:
+        group = group_of_genres(s.genres)
+        if group:
+            p.song_group[s.key] = group
+    if neighbours is not None:
+        untagged = [k for k in sorted(p.liked, key=lambda k: -p.songs[k]) if k not in p.song_group]
+        for key in untagged[:SONIC_GROUP_LOOKUPS]:
+            votes: Counter = Counter()
+            for other, distance in neighbours(key) or []:
+                group = p.song_group.get(other)
+                if group:
+                    votes[group] += max(0.0, 1 - distance / max(SONIC_DISTANCE, 1e-6)) + 0.01
+            if votes:
+                p.song_group[key] = votes.most_common(1)[0][0]
+    by_artist: Dict[str, Counter] = defaultdict(Counter)
+    for s in songs:
+        group = p.song_group.get(s.key)
+        if group:
+            by_artist[artist_key(s.artist)][group] += 1 + 10 * max(0.0, p.songs.get(s.key, 0.0))
+    p.artist_group = {ak: c.most_common(1)[0][0] for ak, c in by_artist.items() if ak}
+    weight: Dict[str, float] = defaultdict(float)
+    count: Counter = Counter()
+    for key in p.liked:
+        group = p.song_group.get(key)
+        if group:
+            weight[group] += p.songs[key]
+            count[group] += 1
+    total = sum(weight.values())
+    if total <= 0:
+        return
+    kept = {g: w for g, w in weight.items() if count[g] >= GROUP_MIN_SONGS and w / total >= GROUP_MIN_SHARE}
+    if len(kept) < 1:
+        return
+    kept_total = sum(kept.values())
+    p.groups = {g: round(w / kept_total, 4) for g, w in sorted(kept.items(), key=lambda x: -x[1])}
+    p.group_songs = {g: count[g] for g in p.groups}
 
 
 def _new_to(p: Profile, ak: str) -> bool:
@@ -673,14 +856,29 @@ def requested_songs(user: str, data_dir: Optional[str] = None) -> List[Tuple[str
     return out
 
 
+def genres_by_song(server, section, songs: Sequence[Song]) -> None:
+    """Fill in each song's genres from Plex: its album's, then its artist's
+    (two listings of the whole section, not one request per song)."""
+    try:
+        listing = lambda kind: {el.attrib.get('ratingKey'): tuple(g.attrib.get('tag') for g in el.findall('Genre'))
+                                for el in server.query(f'/library/sections/{section.key}/all?type={kind}')}
+        artists, albums = listing(8), listing(9)
+    except Exception as exc:
+        logger.warning(f"Plex's genres not read: {exc}")
+        return
+    for s in songs:
+        s.genres = tuple(albums.get(s.album_ref) or ()) + tuple(artists.get(s.artist_ref) or ())
+
+
 def from_plex(user: str, songs: Sequence[Song], admin_server, section, is_admin: bool,
               now: Optional[float] = None, artists: bool = True, user_server=None,
-              user_section=None) -> Profile:
+              user_section=None, related: Optional[Callable[[str], List[str]]] = None) -> Profile:
     """build() with everything read: the user's plays from Plex's history
     (the admin connection), their tracked listens (listening.py), and through
     their own connection (`user_server` / `user_section`) the songs of their
     own playlists and their artist ratings; with `artists`, the favourite
-    artists' metadata."""
+    artists' metadata (and `related(name)`, another service's similar artists).
+    Songs are put in taste groups by Plex's genres and sonic analysis."""
     import listening
     ids = account_ids(admin_server, user, is_admin)
     events = play_events(admin_server, section, ids, now=now)
@@ -688,12 +886,18 @@ def from_plex(user: str, songs: Sequence[Song], admin_server, section, is_admin:
     kept = own_playlist_songs(user_server) if user_server is not None else set()
     rated_artists = artist_ratings(user_section) if user_section is not None else {}
     asked = requested_songs(user)
+    genres_by_song(admin_server, section, songs)
     logger.info(f"🎧 {user}: {len(events)} play(s) in Plex's history over {HISTORY_DAYS} days "
                 f"(account(s) {sorted(ids)}), {sum(h.plays for h in listens.values())} tracked listen(s) of "
                 f"{len(listens)} song(s), {len(kept)} song(s) in their own playlists, {len(rated_artists)} rated "
                 f"artist(s), {len(asked)} request(s)")
-    return build(user, songs, events, now=now, artist_info=plex_artist_info(admin_server) if artists else None,
-                 listens=listens, kept=kept, requested=asked, artist_ratings=rated_artists)
+    p = build(user, songs, events, now=now, artist_info=plex_artist_info(admin_server) if artists else None,
+              listens=listens, kept=kept, requested=asked, artist_ratings=rated_artists,
+              neighbours=song_neighbours(admin_server), related=related if artists else None)
+    if p.groups:
+        logger.info(f"🎧 {user}'s taste groups: " + ", ".join(
+            f"{g} {share:.0%} ({p.group_songs[g]} songs)" for g, share in p.groups.items()))
+    return p
 
 
 # -- scoring candidates ---------------------------------------------------------------
@@ -703,8 +907,9 @@ def fit(p: Profile, cand: dict) -> float:
 
     The candidate's `evidence` (0 … 1) is how strongly its source ties it to the
     user: a loved song it is similar to, a similar artist's top song. The
-    artist part is how the user feels about its artist, or how close Plex puts
-    that artist to their favourites. Disliked artists and songs already in the
+    artist part is how the user feels about its artist, how close Plex (or
+    Deezer) puts that artist to their favourites, or how many of their loved
+    songs' radios play that artist (`artist_support`). Disliked artists and songs already in the
     library score 0; an artist with songs here the user has never played
     scores less, as those are theirs to hear first ("Picked for You")."""
     ak = artist_key(cand.get('artist'))
@@ -713,7 +918,7 @@ def fit(p: Profile, cand: dict) -> float:
     if p.owns(cand.get('artist'), cand.get('title')):
         return 0.0
     evidence = max(0.0, min(1.0, float(cand.get('evidence') or 0.0)))
-    artist = max(p.artists.get(ak, 0.0), p.similar.get(ak, 0.0))
+    artist = max(p.artists.get(ak, 0.0), p.similar.get(ak, 0.0), float(cand.get('artist_support') or 0.0))
     score = 0.55 * evidence + 0.45 * artist
     if ak in p.library_artists and ak not in p.heard_artists:
         score *= UNHEARD_ARTIST
@@ -727,7 +932,8 @@ def rank(p: Profile, candidates: Iterable[dict], limit: int, taken: Optional[Cou
     downloaded this cycle). With `per_source`, a source's picks beyond that many
     come after every other source's, as spares, so each source gets picks to be
     judged by. Each comes back with `confidence` set to its score (fit times its
-    source's weight)."""
+    source's weight). For a user with taste groups, the groups share the
+    places instead (`_rank_by_group`)."""
     best: Dict[tuple, Tuple[float, dict]] = {}
     for cand in candidates:
         score = fit(p, cand) * p.weights.get(cand.get('source'), 1.0)
@@ -736,6 +942,8 @@ def rank(p: Profile, candidates: Iterable[dict], limit: int, taken: Optional[Cou
         key = song_key(cand.get('artist'), cand.get('title'))
         if key not in best or score > best[key][0]:
             best[key] = (round(score, 4), cand)
+    if p.groups:
+        return _rank_by_group(p, best.values(), limit, taken)
     per_artist, by_source = Counter(taken or {}), Counter()
     picked, spares = [], []
     for score, cand in sorted(best.values(), key=lambda x: -x[0]):
@@ -753,46 +961,118 @@ def rank(p: Profile, candidates: Iterable[dict], limit: int, taken: Optional[Cou
     return (picked + spares)[:limit]
 
 
+def _rank_by_group(p: Profile, scored: Iterable[Tuple[float, dict]], limit: int,
+                   taken: Optional[Counter] = None) -> List[dict]:
+    """The best candidates of each taste group, the groups taking turns so
+    that each gets its quota of the first `limit` places (Profile.quotas) and
+    keeps that proportion after: whichever group is furthest below its share
+    goes next. A group that runs out of candidates leaves its places to the
+    others; candidates of no group of the user's come last, best first. At most
+    PICKS_PER_ARTIST per artist, counting `taken`."""
+    queues: Dict[str, List[Tuple[float, dict]]] = defaultdict(list)
+    for score, cand in sorted(scored, key=lambda x: -x[0]):
+        group = p.group_for(cand)
+        queues[group if group in p.groups else ''].append((score, dict(cand, group=group or '')))
+    quota = p.quotas(limit)
+    per_artist, given, picked = Counter(taken or {}), Counter(), []
+
+    def take(group: str) -> bool:
+        queue = queues.get(group) or []
+        while queue:
+            score, cand = queue.pop(0)
+            ak = artist_key(cand.get('artist'))
+            if per_artist[ak] >= PICKS_PER_ARTIST:
+                continue
+            per_artist[ak] += 1
+            picked.append(dict(cand, confidence=score))
+            return True
+        return False
+
+    live = [g for g in quota if quota[g] > 0 and queues.get(g)]
+    while live and len(picked) < limit:
+        group = min(live, key=lambda g: (given[g] / quota[g], -p.groups[g]))
+        if take(group):
+            given[group] += 1
+        else:
+            live.remove(group)
+    rest = sorted((item for q in queues.values() for item in q), key=lambda x: -x[0])
+    queues = {'': rest}
+    while len(picked) < limit and take(''):
+        pass
+    return picked
+
+
 def similar_song_candidates(p: Profile, lookup: Callable[[str, str], List[dict]]) -> List[dict]:
-    """Songs like the seeds: `lookup(artist, title)` returns similar songs best
-    first (Last.fm's, with its match as `confidence`, or Deezer's). A song more
-    seeds lead to, from more loved seeds, has stronger evidence."""
+    """Songs like the seeds: `lookup(artist, title)` returns songs like a seed,
+    best first, from one or more services (each with its `source`: Last.fm's
+    similar songs with their match as `confidence`, YouTube Music's song radio,
+    Deezer's artist radio). A song more seeds lead to, from more loved seeds,
+    has stronger evidence. It belongs to the taste group of the seeds that led
+    to it most, and is counted for the service that led to it most. An artist
+    the radios of several of a group's seeds play has `artist_support`."""
     votes: Dict[tuple, dict] = {}
+    artist_seeds: Dict[Tuple[str, str], Set[str]] = defaultdict(set)
     for seed in p.seeds:
         weight = max(0.0, p.songs.get(seed.key, 0.0))
+        group = p.seed_group.get(seed.key, '')
         found = lookup(seed.artist, seed.title) or []
-        for i, rec in enumerate(found):
+        positions: Counter = Counter()
+        sized = Counter(rec.get('source') for rec in found)
+        for rec in found:
             if not rec.get('artist') or not rec.get('title'):
                 continue
-            if rec.get('source') == 'lastfm_similar':
+            origin = rec.get('source') or ''
+            i = positions[origin]
+            positions[origin] += 1
+            if origin == 'lastfm_similar':
                 match = max(0.0, min(1.0, float(rec.get('confidence') or 0.0)))
             else:
-                match = 1 - 0.5 * i / max(len(found), 1)
+                match = (1 - 0.5 * i / max(sized[origin], 1)) * float(rec.get('weight') or 1.0)
             key = song_key(rec['artist'], rec['title'])
-            entry = votes.setdefault(key, dict(rec, source=SIMILAR_SONG, strength=0.0, seeds=[]))
-            entry['strength'] += weight * match
-            entry['seeds'].append(f"{seed.artist} - {seed.title}")
+            entry = votes.setdefault(key, dict(rec, strength=defaultdict(float), by_source=defaultdict(float),
+                                               seeds=[]))
+            entry['strength'][group] += weight * match
+            entry['by_source'][LOOKUP_SOURCES.get(origin, SIMILAR_SONG)] += weight * match
+            label = f"{seed.artist} - {seed.title}"
+            if label not in entry['seeds']:
+                entry['seeds'].append(label)
+            artist_seeds[(group, artist_key(rec['artist']))].add(seed.key)
     out = []
     for entry in votes.values():
-        entry['evidence'] = round(1 - math.exp(-entry.pop('strength') / 0.5), 4)
+        strength = entry.pop('strength')
+        group = max(strength, key=lambda g: strength[g])
+        by_source = entry.pop('by_source')
+        entry['source'] = max(by_source, key=lambda src: by_source[src])
+        entry['evidence'] = round(1 - math.exp(-strength[group] / 0.5), 4)
+        if group:
+            entry['group'] = group
+        support = len(artist_seeds.get((group, artist_key(entry['artist'])), ()))
+        if support >= 2:
+            entry['artist_support'] = round(0.8 * (1 - math.exp(-(support - 1) / 2)), 4)
         seeds = entry.pop('seeds')
         entry['reason'] = f"Like {seeds[0]}" + (f" and {len(seeds) - 1} more you love" if len(seeds) > 1 else '')
         entry['type'] = 'song'
+        entry.pop('weight', None)
         out.append(entry)
     return out
 
 
 def artist_candidates(p: Profile, top_tracks: Callable[[str, int], List[dict]], artists: int = 12,
                       per_artist: int = 4, per_favourite: int = 2) -> List[dict]:
-    """The most popular songs of the artists Plex lists as similar to the
-    favourites, strongest first. At most `per_favourite` of them come by way of
+    """The most popular songs of the artists Plex (and Deezer) list as similar
+    to the favourites, strongest first. At most `per_favourite` of them come by way of
     one favourite, so a cluster of favourites that all point to the same scene
-    doesn't take every place. `top_tracks(name, n)` returns an artist's most
-    popular songs ({'artist', 'title', 'album'}), best first."""
-    out, by_favourite, chosen = [], Counter(), 0
+    doesn't take every place. With taste groups, each group gets `artists` in
+    proportion to its share (two at least), from its own similar artists.
+    `top_tracks(name, n)` returns an artist's most popular songs ({'artist',
+    'title', 'album'}), best first."""
+    out, by_favourite, chosen = [], Counter(), Counter()
+    wanted = ({g: max(2, round(artists * share)) for g, share in p.groups.items()} if p.groups
+              else {'': artists})
     for ak, weight in sorted(p.similar.items(), key=lambda x: -x[1]):
-        if chosen >= artists:
-            break
+        group = p.similar_group.get(ak, '') if p.groups else ''
+        if chosen[group] >= wanted.get(group, 0):
+            continue
         friends = list(dict.fromkeys(p.similar_via.get(ak, [])))
         if friends and by_favourite[friends[0]] >= per_favourite:
             continue
@@ -800,14 +1080,17 @@ def artist_candidates(p: Profile, top_tracks: Callable[[str, int], List[dict]], 
         songs = [t for t in top_tracks(name, per_artist) or [] if artist_key(t.get('artist')) == ak]
         if not songs:
             continue                    # unknown there, or only another act of a similar name
-        chosen += 1
+        chosen[group] += 1
         if friends:
             by_favourite[friends[0]] += 1
         for i, track in enumerate(songs):
-            out.append({'artist': track['artist'], 'title': track['title'],
-                        'album': track.get('album') or 'Unknown', 'type': 'song', 'source': SIMILAR_ARTIST,
-                        'evidence': round(weight * (1 - 0.1 * i), 4),
-                        'reason': f"Plex lists them with {', '.join(friends[:2]) or 'your favourites'}"})
+            cand = {'artist': track['artist'], 'title': track['title'],
+                    'album': track.get('album') or 'Unknown', 'type': 'song', 'source': SIMILAR_ARTIST,
+                    'evidence': round(weight * (1 - 0.1 * i), 4),
+                    'reason': f"Similar to {', '.join(friends[:2]) or 'your favourites'}"}
+            if group:
+                cand['group'] = group
+            out.append(cand)
     return out
 
 

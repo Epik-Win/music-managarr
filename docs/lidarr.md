@@ -13,7 +13,7 @@ follows that user's top artists.
 | **Filing** | A song Lidarr knows (its album and track on Lidarr's selected release) is filed with Lidarr's folder, file naming, album and track titles and track number, then Lidarr is asked to rescan the folder so it takes the file as its own. A later upgrade replaces the file instead of adding a copy. A file Lidarr already owns is never moved by MusicAI. | `fix_metadata._file_away`, `_lidarr_place` |
 | **Duplicate albums** | A second copy of an album ("K-12 Boswj" next to Lidarr's "K12 Boswj") is folded into Lidarr's folder, renamed Lidarr's way. Duplicate songs keep Lidarr's copy. | `album_artist_merger.lidarr_reconcile`, `song_dedup.py` |
 | **Metadata** | The daily repair asks Lidarr for an unknown album first (an official, non-compilation release), before any fingerprinting. | `metadata_repair.py` |
-| **Top artists** | Each user's `TOP_ARTIST_LIMIT` most-played recent artists are added and monitored, so their new releases arrive on their own — one Lidarr serves every user. Every other artist is kept unmonitored, and the root folder's monitoring defaults are held at *None*. | `app.sync_top_artists_to_lidarr`, `enforce_top_artist_monitoring` |
+| **Top artists** | The `TOP_ARTISTS_PER_GROUP` favourites of each of a user's taste groups ([taste.md](taste.md)) are added and monitored (only an artist Lidarr's search finds under exactly that name), so their new releases arrive on their own — one Lidarr serves every user. Every other artist is kept unmonitored, and the root folder's monitoring defaults are held at *None*. | `app.sync_top_artists_to_lidarr`, `enforce_top_artist_monitoring` |
 | **Album requests** (optional) | With `LIDARR_USE_AS_DOWNLOADER=true`, album requests go to Lidarr (it searches and downloads the whole album) instead of song by song. A Discord playlist that is really one album is handed to Lidarr either way. Album completion fetches only the missing songs, so it never goes through Lidarr. | `downloader.LidarrClient` |
 | **Deletion safety** | Files of albums Lidarr monitors are never deleted by the library review (Lidarr would download them again), and nothing is deleted while Lidarr can't be asked. | `library_review.py` |
 
@@ -99,7 +99,8 @@ unmonitored, and only the top artists are monitored.
 | `LIDARR_PATH_MAP` | — | `lidarr_prefix=musicai_prefix` when Lidarr sees the library under another path. |
 | `LIDARR_ROOT_FOLDER` | `/music/albums` | Root folder for artists MusicAI adds. |
 | `LIDARR_QUALITY_PROFILE_ID`, `LIDARR_METADATA_PROFILE_ID` | `1` | Profiles for artists MusicAI adds. |
-| `TOP_ARTIST_LIMIT` | `5` | Artists per user kept monitored. |
+| `TOP_ARTISTS_PER_GROUP` | `3` | Artists of each taste group kept monitored. |
+| `TOP_ARTIST_LIMIT` | `5` | Artists kept monitored for a user without taste groups. |
 | `LIDARR_USE_AS_DOWNLOADER` | `false` | Hand album requests to Lidarr. |
 | `LIDARR_USE_AS_METADATA` | `false` | Count Lidarr's album names as a metadata source for downloads. |
 | `MERGER_DRY_RUN` | — | `true`: the daily album reconcile only reports. |
@@ -107,8 +108,8 @@ unmonitored, and only the top artists are monitored.
 **Several users.** One Lidarr follows every user's top artists: user *N*
 (in the order of the user mapping, admin first) uses entry *N* of
 `LIDARR_URLS` when there is one, and the first instance otherwise. With
-four users and one Lidarr, up to `4 × TOP_ARTIST_LIMIT` artists are
-monitored. When an artist drops out of one user's top list it stays
+four users and one Lidarr, up to four times `TOP_ARTISTS_PER_GROUP` times
+their taste groups are monitored (3 × 5 groups = 15 for one user). When an artist drops out of one user's top list it stays
 monitored as long as another user on the same instance still follows it.
 The library itself always belongs to the first entry.
 

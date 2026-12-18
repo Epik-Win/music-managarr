@@ -88,7 +88,7 @@ def test_the_taste_stage_picks_from_the_profile_once_it_is_known(analyzer, monke
     analyzer.get_similar_tracks_from_lastfm = lambda artist, title, limit=10: [
         {'artist': 'ScHoolboy Q', 'title': 'Collard Greens', 'confidence': 1.0, 'source': 'lastfm_similar'}]
     monkeypatch.setattr(taste, 'deezer_top_tracks', lambda name, n: [])
-    monkeypatch.setattr(app, 'LAST_FM_API_KEY', '')
+    monkeypatch.setattr(app, 'LAST_FM_API_KEY', 'a-key')
     old = []
     analyzer.download_from_similar_tracks = lambda **kw: old.append(kw) or 0
     stats = {'downloads': {}, 'errors': []}
