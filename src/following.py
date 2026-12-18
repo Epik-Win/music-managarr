@@ -194,9 +194,13 @@ def recent_songs(artist_id: int, name: str, days: int = RELEASE_DAYS, get: Optio
             if not title or _VERSIONS.search(title) or identity in seen:
                 continue
             seen.add(identity)
-            if owned(name, title) or not _new_recording(track['id'], release['release_date'], get):
+            # A song they are featured on is another artist's, and found,
+            # tagged and filed under that artist's name.
+            artist = (track.get('artist') or {}).get('name') or name
+            if (owned(artist, title) or owned(name, title)
+                    or not _new_recording(track['id'], release['release_date'], get)):
                 continue
-            songs.append({'artist': name, 'title': title, 'album': release.get('title') or 'Unknown',
+            songs.append({'artist': artist, 'title': title, 'album': release.get('title') or 'Unknown',
                           'released': release['release_date']})
             if limit is not None and len(songs) >= limit:
                 return songs

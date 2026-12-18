@@ -79,7 +79,7 @@ RELEASES = {
         {'id': 4, 'title': 'Anniversary', 'release_date': '2026-12-12', 'record_type': 'album'},
         {'id': 5, 'title': 'Hits', 'release_date': '2026-12-01', 'record_type': 'compile'},
         {'id': 6, 'title': 'Coming', 'release_date': '2027-01-09', 'record_type': 'single'}]},
-    '/album/2/tracks': {'data': [{'id': 20, 'title': 'Single', 'rank': 5}, {'id': 21, 'title': 'Single (Sped Up)', 'rank': 9}]},
+    '/album/2/tracks': {'data': [{'id': 20, 'title': 'Single', 'rank': 5, 'artist': {'name': 'Host Act'}}, {'id': 21, 'title': 'Single (Sped Up)', 'rank': 9}]},
     '/album/3/tracks': {'data': [{'id': 30, 'title': 'Quiet one', 'rank': 1}, {'id': 31, 'title': 'The hit', 'rank': 99},
                                  {'id': 32, 'title': 'Single', 'rank': 50}]},
     '/album/4/tracks': {'data': [{'id': 40, 'title': 'From 1996', 'rank': 99}]},
@@ -94,6 +94,9 @@ def test_only_recent_new_songs_newest_release_first_the_popular_ones_first():
     # No old album, compilation, announced release, sped-up version, or 1996 song on a new edition.
     assert titles() == ['Single', 'The hit', 'Quiet one']
     assert titles(limit=2) == ['Single', 'The hit']
+    # The song they only feature on is its own artist's.
+    artists = [s['artist'] for s in following.recent_songs(7, 'Sora Vale', 60, get=get, today=TODAY)]
+    assert artists == ['Host Act', 'Sora Vale', 'Sora Vale']
     assert titles(owned=lambda artist, title: title == 'Single') == ['The hit', 'Quiet one']
 
 
