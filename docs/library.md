@@ -92,14 +92,23 @@ scores are fresh:
    cycle's new songs).
 3. **Disk space.** When free space is below `DISK_LOW_GB` (10), songs are
    deleted until `DISK_TARGET_GB` (20) is free, at most `DISK_DELETE_MAX`
-   (250) per review:
+   (250) per review, from any album, followed artists' included:
    - songs on the soon-to-go list first, oldest first;
+   - then the songs everyone who heard them dislikes (skipped, rated low);
    - then every other song, lowest judgment first (0 for a song nobody has
      heard), where a probationary song's counts `PROBATION_PENALTY` (0.3)
      lower, so it goes before a permanent song judged the same.
 
-   The review also runs before the night's cycles (`--when start`), for disk
-   space only, so a full disk is cleared before new downloads.
+   Disk space is looked at every night, cycles or not (`--when start`), so a
+   disk filled by requests or Lidarr doesn't wait for the next cycle.
+
+**Albums.** Albums people like are kept whole when possible. In both steps
+above a song's judgment gains up to `ALBUM_WEIGHT` (0.05) from its album: the
+share of the album's other heard songs that people like. So a song played a
+little, or never, stays longer on an album people like than anywhere else. The
+weight is small on purpose: a song people skip or rate low is still deleted,
+and goes before the others when space is short, even if that leaves the album
+incomplete.
 
 **Soon to go.** A song two users have rated one star or less goes on the
 soon-to-go list. It stays playable and is deleted first when disk space runs
@@ -133,11 +142,11 @@ downloaded again. Only the review's deletions below and the admin's Delete
 playlist blacklist a song, for every user. Asking for a song again (a Discord request) takes it off every
 blacklist: an explicit request wins over an earlier deletion.
 
-**Never deleted** by the review: files of albums Lidarr monitors (Lidarr
-would download them again — they leave probation instead), songs scoring
-`GRADUATION_SCORE` or more, songs Plex has not scanned yet, and songs added
-since the night's cycles began. Nothing is deleted while `ENABLE_AUTO_DELETE`
-is off or while Lidarr can't be asked which songs it keeps.
+**Never deleted** by the review: songs scoring `GRADUATION_SCORE` or more,
+songs Plex has not scanned yet, and songs added since the night's cycles
+began. A song in an album Lidarr monitors is no exception: Lidarr deletes it
+and stops wanting the album, or it would download the song again. Nothing is
+deleted while `ENABLE_AUTO_DELETE` is off or while Lidarr can't be asked.
 
 **Deleting** removes the song with its lyrics files, an album folder left
 with only artwork, and an artist folder left empty. The song is blacklisted
@@ -157,6 +166,7 @@ docker exec -w /app musicaio python3 library_review.py --when end --dry-run
 | `GRADUATION_SCORE` | `0.55` | Best score at which a probationary song stays for good; songs at or above it are never deleted for space. |
 | `PROBATION_DELETE_SCORE` | `0.15` | The probation bar with plenty of free space: below it after `PROBATION_DAYS`, a probationary song is deleted. |
 | `PROBATION_DAYS` | `30` | Days on probation before a song's score can get it deleted. |
+| `ALBUM_WEIGHT` | `0.05` | What a song gains at most from an album people like. |
 | `PROBATION_DELETE_SCORE_LOW` | `0.45` | The probation bar at `DISK_LOW_GB` free or less. |
 | `DISK_PLENTY_GB` | `100` | Free space from which the probation bar is at its lowest; below it the bar rises evenly towards `PROBATION_DELETE_SCORE_LOW`. |
 | `PROBATION_PENALTY` | `0.3` | Subtracted from a probationary song's score when choosing what to delete for space. |

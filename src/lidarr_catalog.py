@@ -184,7 +184,6 @@ class LidarrCatalog:
         self._files_by_path: Optional[Dict[str, dict]] = None    # local path -> Lidarr's track file
         self._artists: Dict[int, Tuple[str, str]] = {}   # id -> (name, local path)
         self._monitored_artists: Set[int] = set()
-        self._kept_paths: Optional[Set[str]] = None
         self._tracks: Dict[int, List[dict]] = {}          # album id -> Lidarr's tracks
         self.track_format = "{Album Title} ({Release Year})/{Artist Name} - {Album Title} - {track:00} - {Track Title}"
         self.artist_folder_format = "{Artist Name}"
@@ -310,24 +309,6 @@ class LidarrCatalog:
         if moved:
             logger.info(f"Lidarr asked to move {moved} of its file(s) into their artist folders")
         return moved
-
-    def kept_track_file_paths(self) -> Set[str]:
-        """Local paths of Lidarr's files in albums it monitors: deleted, Lidarr
-        would download them again."""
-        if self._kept_paths is None:
-            monitored = {a.id for a in self.albums if a.monitored}
-            paths: Set[str] = set()
-            for artist_id in self._artists_with_files:
-                if artist_id not in self._monitored_artists:
-                    continue
-                try:
-                    for f in self._get("trackfile", artistId=artist_id):
-                        if f.get("path") and f.get("albumId") in monitored:
-                            paths.add(os.path.normpath(self.to_local(f["path"])))
-                except Exception as exc:
-                    logger.debug(f"Lidarr trackfile listing failed for artist {artist_id}: {exc}")
-            self._kept_paths = paths
-        return self._kept_paths
 
     def _file_at(self, local_path: str) -> Optional[dict]:
         """Lidarr's track file at this local path, if it has one."""

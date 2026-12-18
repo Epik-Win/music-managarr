@@ -138,7 +138,7 @@ def review_env(library, tmp_path, monkeypatch):
         conn.commit()
         conn.close()
     monkeypatch.setattr(library_review, 'DATA_DIR', str(data))
-    monkeypatch.setattr(library_review, 'lidarr_kept_paths', lambda: set())
+    monkeypatch.setattr(library_review, 'load_lidarr', lambda: (True, None))
     monkeypatch.setattr(library_review, 'night_started', lambda: time.time() - 3600)
     monkeypatch.setattr(library_review, 'free_gb', lambda path: 100.0)
     tracks = {}
@@ -310,23 +310,100 @@ def test_a_filling_disk_ends_probation_for_songs_plenty_of_space_keeps(review_en
 def test_nothing_is_deleted_without_lidarr_or_with_auto_delete_off(review_env, monkeypatch):
     review, section, add, _data = review_env
     old = add('A/B/old.mp3', scores=(0.0,), probation_since=time.time() - 40 * 86400, skips=(3,))
-    monkeypatch.setattr(review, 'lidarr_kept_paths', lambda: None)
+    monkeypatch.setattr(review, 'load_lidarr', lambda: (False, None))
     review.review(section, 'end')
     assert os.path.exists(old)
-    monkeypatch.setattr(review, 'lidarr_kept_paths', lambda: set())
+    monkeypatch.setattr(review, 'load_lidarr', lambda: (True, None))
     monkeypatch.setattr(review, 'ENABLE_AUTO_DELETE', False)
     review.review(section, 'end')
     assert os.path.exists(old)
 
 
-def test_a_song_lidarr_keeps_leaves_probation_and_is_never_deleted(review_env, monkeypatch):
-    review, section, add, _data = review_env
-    song = add('Kept/Album (2020)/Kept - Album - 01 - Song.flac', scores=(0.0,),
-               probation_since=time.time() - 40 * 86400)
-    monkeypatch.setattr(review, 'lidarr_kept_paths', lambda: {os.path.normpath(song)})
+class _Catalog:
+    """Lidarr: deletes its own file and stops wanting the album."""
+
+    def __init__(self, fails=False):
+        self.fails, self.forgotten = fails, []
+
+    def forget_track_file(self, path):
+        if self.fails:
+            raise ConnectionError('Lidarr is restarting')
+        self.forgotten.append(path)
+        os.remove(path)
+        return 'Album'
+
+
+def test_a_full_disk_takes_unloved_songs_from_an_album_lidarr_has(review_env, monkeypatch):
+    """Nobody's album has to be complete: the songs people dislike go, the one
+    they love stays, and Lidarr is told, or it would fetch them again."""
+    review, section, add, data = review_env
+    disliked = add('Star/Album (2026)/Star - Album - 01 - Skipped.flac', scores=(0.0,), skips=(4,))
+    loved = add('Star/Album (2026)/Star - Album - 02 - Loved.flac', scores=(0.9,))
+    lidarr = _Catalog()
+    monkeypatch.setattr(review, 'load_lidarr', lambda: (True, lidarr))
     monkeypatch.setattr(review, 'free_gb', lambda path: 1.0)
-    review.review(section, 'end')
-    assert os.path.exists(song) and library_state.state_of(song) is None
+    assert review.review(section, 'start')['space_deleted'] == [disliked]
+    assert lidarr.forgotten == [disliked] and not os.path.exists(disliked) and os.path.exists(loved)
+    assert _blacklisted(data, 'ann') == [Path(disliked).stem]
+
+
+def test_a_song_lidarr_would_fetch_again_is_not_deleted(review_env, monkeypatch):
+    review, section, add, data = review_env
+    song = add('Star/Album (2026)/Star - Album - 01 - Skipped.flac', scores=(0.0,), skips=(4,))
+    monkeypatch.setattr(review, 'load_lidarr', lambda: (True, _Catalog(fails=True)))
+    monkeypatch.setattr(review, 'free_gb', lambda path: 1.0)
+    assert review.review(section, 'start')['space_deleted'] == []
+    assert os.path.exists(song) and _blacklisted(data, 'ann') == []
+
+
+def test_disliked_songs_go_before_songs_nobody_has_heard(review_env, monkeypatch):
+    review, section, add, _data = review_env
+    monkeypatch.setattr(review, 'free_gb', lambda path: 5.0)
+    monkeypatch.setattr(review, 'DISK_TARGET_GB', 5.0 + 4 / 1024 ** 3)        # one 5-byte song's worth
+    unheard = add('A/B/unheard.mp3', scores=(0.0,), probation_since=time.time() - 60,
+                  added=time.time() - 200 * 86400)
+    disliked = add('A/B/disliked.mp3', scores=(0.0,), skips=(3,))
+    assert review.review(section, 'start')['space_deleted'] == [disliked] and os.path.exists(unheard)
+
+
+def test_a_song_on_an_album_people_like_stays_longer(review_env, monkeypatch):
+    """Judged alike, the song on a liked album outlasts the other; a disliked
+    song on that same album goes first all the same."""
+    review, section, add, _data = review_env
+    monkeypatch.setattr(review, 'free_gb', lambda path: 5.0)
+    monkeypatch.setattr(review, 'DISK_TARGET_GB', 5.0 + 9 / 1024 ** 3)        # two 5-byte songs' worth
+    add('Fav/Liked Album/one.mp3', scores=(0.9,))
+    add('Fav/Liked Album/two.mp3', scores=(0.7,))
+    on_liked = add('Fav/Liked Album/filler.mp3', scores=(0.1,))
+    skipped = add('Fav/Liked Album/skipped.mp3', scores=(0.0,), skips=(3,))
+    alone = add('Else/Other Album/filler.mp3', scores=(0.1,))
+    assert review.review(section, 'start')['space_deleted'] == [skipped, alone]
+    assert os.path.exists(on_liked)
+
+
+def test_a_liked_album_carries_a_song_over_the_bar_but_not_a_disliked_one(review_env):
+    review, section, add, _data = review_env
+    old = time.time() - 40 * 86400
+    add('Fav/Liked Album/one.mp3', scores=(0.9,))
+    played_little = add('Fav/Liked Album/little.mp3', scores=(0.13,), probation_since=old)
+    skipped = add('Fav/Liked Album/skipped.mp3', scores=(0.0,), skips=(3,), probation_since=old)
+    elsewhere = add('Else/Album/little.mp3', scores=(0.13,), probation_since=old)
+    assert sorted(review.review(section, 'end')['probation_deleted']) == sorted([skipped, elsewhere])
+    assert os.path.exists(played_little)
+
+
+def test_the_album_bonus_follows_how_much_of_it_people_like(monkeypatch):
+    import library_review as review
+    judged = {'a': 0.9, 'b': 0.4, 'c': 0.0, 'd': 0.1}
+    assert abs(review.album_bonus('c', judged) - review.ALBUM_WEIGHT * 2 / 3) < 1e-9
+    assert review.album_bonus('a', {'a': 0.9}) == 0.0 == review.album_bonus('x', {})
+
+
+def test_with_space_left_the_nightly_look_at_the_disk_asks_nobody(monkeypatch):
+    import library_review as review
+    monkeypatch.setattr(review, 'free_gb', lambda path: 168.0)
+    monkeypatch.delenv('PLEX_URL', raising=False)
+    assert review.main(['--when', 'start']) == 0
 
 
 # -- the per-user "Soon to go" playlist ---------------------------------------
@@ -338,7 +415,6 @@ def analyzer(library, monkeypatch):
     monkeypatch.setattr(app, 'ALBUM_DIR', str(albums))
     a = app.MusicAIAnalyzer.__new__(app.MusicAIAnalyzer)
     a.plex = None
-    a._lidarr_kept = (time.time(), set())
     return a, albums
 
 

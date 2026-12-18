@@ -10,6 +10,27 @@ link in a Discord channel.
 It runs as one Docker container next to Plex, with all download traffic
 going through a Mullvad VPN tunnel inside the container.
 
+## The goal: music people love
+
+**The goal is not a nice-looking, complete music library. It is a library of
+songs its users truly love and want to listen to.** Everything MusicAI does
+follows from that:
+
+- **Songs come first.** What people play stays; what they skip or rate low
+  goes, and goes first when the disk fills up, even when that leaves an album
+  incomplete, and whoever brought the song, Lidarr included.
+- **Albums people like are kept whole when possible.** A song counts a little
+  more when people like the other songs of its album, and the missing songs of
+  an album someone clearly loves are fetched. It is a small weight, never
+  enough to keep a song people dislike.
+- **Nobody's whole discography.** MusicAI follows one favourite artist per kind
+  of music a user likes, and gets what that artist releases now, not their
+  back catalogue: a disk full of songs nobody plays helps no one.
+- **A song has to earn its place.** Every song MusicAI picks is on trial until
+  someone likes it.
+- **What users do decides**, not charts, popularity or tidiness: plays, skips,
+  ratings, playlists and requests.
+
 ## Features
 
 - **Per-user taste, read the way Plex reads it.** Every Plex Home user's
@@ -20,9 +41,9 @@ going through a Mullvad VPN tunnel inside the container.
   asked for; and from Plex's own music data: the similar artists, styles and
   moods of their favourites, and Plex's sonic analysis. One judgment is used
   everywhere. See [docs/taste.md](docs/taste.md).
-- **New music that fits.** Each cycle completes albums in the library,
-  fulfils queued requests, follows the top artists of each of a user's
-  taste groups (rap, rock & pop, soundtracks...) in Lidarr, and
+- **New music that fits.** Each cycle fulfils queued requests, gets the
+  recent songs of one favourite artist for each of a user's taste groups
+  (rap, rock & pop, soundtracks...), completes albums the user loves, and
   downloads songs picked for that user: songs like the ones they love, the
   most popular songs of the artists Plex lists with their favourites, and
   only those trending (Billboard by genre, TikTok, Spotify) or popular
@@ -30,7 +51,7 @@ going through a Mullvad VPN tunnel inside the container.
   (loved, played, never played, deleted) weighs its next picks. Every user
   gets two playlists of their last cycle's new songs: "Trending Now for You"
   (the chart and playlist songs) and "You Might Like" (the songs picked from
-  their taste, albums they love). A playlist is removed when that cycle
+  their taste, their followed artists' new ones, albums they love). A playlist is removed when that cycle
   brought nothing for it.
 - **Picked for You.** Every day each user gets library songs they haven't
   heard yet that sound like the ones they love (Plex's sonic analysis), in a
@@ -44,7 +65,9 @@ going through a Mullvad VPN tunnel inside the container.
   ratings. A song someone loves graduates; one its listeners skipped or rated
   low is deleted after a full cycle, and the fuller the disk, the more a song
   has to be liked to stay; a song nobody has heard yet waits. When the disk
-  runs low, songs two users dislike go first, then the least liked. See
+  runs low (checked every night), songs two users rated low go first, then
+  those everyone who heard them dislikes, then the least liked; songs on an
+  album people like are kept a little longer. See
   [docs/library.md](docs/library.md).
 - **Requests over Discord**, each user in their own private thread, with the
   channel itself showing only the pinned download-cycle status and a short
@@ -126,8 +149,9 @@ interrupted night carries on with the users still due. A user's cycle:
    users who played lately). Plex being unreachable is not a skip: the worker exits so the
    manager retries.
 3. **Album completion**, **trending**, **queued Discord requests**,
-   **popular Spotify playlists**, **top artists** (the `TOP_ARTISTS_PER_GROUP`
-   favourites of each of the user's taste groups, followed in Lidarr), and
+   **popular Spotify playlists**,
+   **new releases** (the recent songs of the favourite artist of each of the
+   user's taste groups: `following.py`, [docs/lidarr.md](docs/lidarr.md)), and
    **songs picked from their taste** (songs like their loved songs from
    YouTube Music's song radio, Deezer's artist radio and Last.fm, and top
    songs of the artists Plex and Deezer list with their favourites). Once a
@@ -139,15 +163,16 @@ interrupted night carries on with the users still due. A user's cycle:
    albums the user clearly loves — `ALBUM_COMPLETION_MIN_LOVED` (3) songs
    scoring `ALBUM_COMPLETION_SCORE` (0.55) or rated 4★ — and downloads only
    the songs missing from Deezer's track list of that release (the one
-   holding the songs already here), at most two albums a cycle.
+   holding the songs already here), at most two albums a cycle. A song the
+   library review deleted is not fetched again.
 4. **Finalise** — songs two users dislike go on the soon-to-go list, the
    user's "Soon to go", "Trending Now for You" and "You Might Like"
    playlists are refreshed, and folders of one album under an artist ("21",
    "21 (Deluxe Edition)") are merged — never albums of different artists that
    share a name. The two cycle playlists are emptied when a cycle starts;
    at the end, the trending charts' and popular playlists' songs go in
-   "Trending Now for You", the similar tracks' and album completion's in
-   "You Might Like" (a user's own requests go in neither). Duplicate copies
+   "Trending Now for You", the similar tracks', new releases' and
+   album completion's in "You Might Like" (a user's own requests go in neither). Duplicate copies
    are deleted, and a playlist the cycle brought nothing for — or every
    playlist of a user whose cycle is skipped — is removed, so neither ever
    shows an older cycle's songs.
@@ -314,8 +339,11 @@ and `tests/conftest.py` points `DATA_DIR` at a temporary folder.
   forever; only plays count as activity.
 - **Lidarr monitors only top artists.** "Monitored" means "download
   everything this artist releases", and with the whole library in Lidarr's
-  root it would otherwise follow every artist it recognises. An artist is
-  followed only when Lidarr's search finds one of exactly that name.
+  root it would otherwise follow every artist it recognises. Even for those
+  it wants only recent releases.
+- **An artist is known by their songs, not their name.** Databases list some
+  artists under another spelling or a newer stage name and are full of
+  namesakes; the right one is the one who made a song the user likes.
 - **Picks by taste group.** Ranked as one list, the songs like the biggest
   kind of music a user likes would take every place, so each group (from
   Plex's genres) has its own seeds, similar artists and share of the picks.

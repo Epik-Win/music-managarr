@@ -1109,9 +1109,9 @@ class MultiUserManager:
             due = [e for e in plan if decisions.get(e['plex_username']) is not None
                    and decisions[e['plex_username']].run]
             cycle_schedule.begin_night([e['plex_username'] for e in due])
-            if due:
-                # Make room before the downloads if the disk is already low.
-                self.run_library_review('start')
+            # Make room when the disk is low, on nights without cycles too:
+            # requests and Lidarr fill it between them.
+            self.run_library_review('start')
 
         logger.info(f"🔁 Tonight's cycles: {[e['plex_username'] for e in due] or 'none'} "
                     f"(admin={self.admin_plex_username})")

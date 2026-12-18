@@ -1,4 +1,4 @@
-"""Only the users' top-N artists may be monitored in Lidarr."""
+"""Only the users' followed artists may be monitored in Lidarr."""
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -64,7 +64,7 @@ def test_everything_outside_the_top_lists_is_unmonitored(tmp_path, monkeypatch):
     off = next(e for e in lidarr.edits if e['monitored'] is False)
     on = next(e for e in lidarr.edits if e['monitored'] is True)
     assert sorted(off['artistIds']) == [4, 5] and off['monitorNewItems'] == 'none'
-    assert on['artistIds'] == [3]
+    assert on['artistIds'] == [3] and on['monitorNewItems'] == 'new'
     # New artists found in the root folder are then added unmonitored.
     assert lidarr.folder_puts[0]['defaultMonitorOption'] == 'none'
     assert lidarr.folder_puts[0]['defaultNewItemMonitorOption'] == 'none'
@@ -178,6 +178,7 @@ def test_the_rotation_follows_the_tastes_favourites(tmp_path, monkeypatch):
     _full_rotation_db(tmp_path / 'alice' / 'music_ai.db')
     monkeypatch.setattr(app, 'DB_PATH', str(tmp_path / 'alice' / 'music_ai.db'))
     monkeypatch.setattr(app, 'APP_USER_NAME', 'alice')
+    monkeypatch.setattr(app, 'TOP_ARTISTS_PER_GROUP', 2)
     analyzer.taste = _taste([('Played Lately', 0.6, 1.0), ('Loved Long Ago', 0.9, 0.4),
                              ('Barely Liked', 0.2, 1.0)])
     analyzer.get_recency_weighted_top_artists = lambda **kw: [('Recent Plays Only', 9, 0, 0.9, 0)]
@@ -218,23 +219,10 @@ def test_popular_playlist_songs_arrive_on_probation(monkeypatch):
     assert stats['downloads']['user_playlists'] == 1
 
 
-def test_only_an_artist_of_exactly_that_name_is_followed(monkeypatch):
-    """Lidarr's search mixes albums and namesakes in, and its first result is
-    often not the artist asked for: following it would download someone
-    else's whole discography."""
-    results = [{'album': {'title': 'Movie Soundtrack OST', 'artist': {'artistName': 'Some Composer'}}},
-               {'artist': {'artistName': 'Lumen Tide Tribute Band', 'foreignArtistId': 'x'}},
-               {'artist': {'artistName': 'LUMEN TIDE', 'foreignArtistId': 'lumen-tide-id'}}]
-    monkeypatch.setattr(app.requests, 'get', lambda url, headers=None, timeout=None:
-                        SimpleNamespace(status_code=200, json=lambda: results))
-    analyzer = app.MusicAIAnalyzer.__new__(app.MusicAIAnalyzer)
-    assert analyzer._lidarr_find_artist('Lumen Tide', 'http://lidarr', {})['foreignArtistId'] == 'lumen-tide-id'
-    assert analyzer._lidarr_find_artist('Soundtrack OST', 'http://lidarr', {}) is None
-
-
-def test_the_followed_artists_are_the_favourites_of_each_taste_group(monkeypatch):
+def _grouped(monkeypatch, per_group=1):
     import taste
     monkeypatch.setattr(taste, 'MIN_LOVED', 1)
+    monkeypatch.setattr(app, 'TOP_ARTISTS_PER_GROUP', per_group)
     songs = []
     for artist, genre, n in (('R1', 'Rap', 12), ('R2', 'Rap', 11), ('R3', 'Rap', 10), ('R4', 'Rap', 9),
                              ('B1', 'Rock', 10), ('B2', 'Rock', 9), ('C1', 'Classical', 10)):
@@ -242,6 +230,56 @@ def test_the_followed_artists_are_the_favourites_of_each_taste_group(monkeypatch
                   for i in range(n)]
     analyzer = app.MusicAIAnalyzer.__new__(app.MusicAIAnalyzer)
     analyzer.taste = taste.build('u', songs)
-    monkeypatch.setattr(app, 'TOP_ARTISTS_PER_GROUP', 3)
-    names = [a[0] for a in analyzer.get_taste_top_artists(limit=5)]
-    assert names == ['R1', 'R2', 'R3', 'B1', 'B2', 'C1']
+    return analyzer
+
+
+def test_one_favourite_of_each_taste_group_is_followed(monkeypatch):
+    assert [a[0] for a in _grouped(monkeypatch).get_taste_top_artists()] == ['R1', 'B1', 'C1']
+    assert [a[0] for a in _grouped(monkeypatch, 3).get_taste_top_artists()] == ['R1', 'R2', 'R3', 'B1', 'B2', 'C1']
+
+
+def test_a_favourite_nobody_can_follow_leaves_the_place_to_the_next(monkeypatch):
+    analyzer = _grouped(monkeypatch)
+    analyzer._can_follow = lambda name: name not in ('R1', 'C1')
+    assert [a[0] for a in analyzer.get_taste_top_artists()] == ['R2', 'B1']
+
+
+def test_a_name_neither_deezer_nor_lidarr_knows_by_its_songs_cannot_be_followed(monkeypatch):
+    analyzer = _grouped(monkeypatch)
+    monkeypatch.setattr(app, '_lidarr_for_user', lambda index: ('http://lidarr', 'key'))
+    analyzer._lidarr_find_artist = lambda name, url, headers: {'artistName': 'Main Name'} if name == 'Alias' else None
+    analyzer._deezer_artist = lambda name: (None, True)
+    assert analyzer._can_follow('Alias') and not analyzer._can_follow('Some Anime OST')
+    analyzer._deezer_artist = lambda name: (None, False)             # Deezer didn't answer: not a no
+    assert analyzer._can_follow('Some Anime OST')
+
+
+def test_an_artist_is_looked_up_by_the_songs_the_user_likes_most(monkeypatch):
+    import following
+    analyzer = _grouped(monkeypatch)
+    asked = []
+    monkeypatch.setattr(following.Lidarr, 'find', lambda self, name, titles: asked.append((name, titles)) or None)
+    assert analyzer._lidarr_find_artist('R1', 'http://lidarr', {'X-Api-Key': 'key'}) is None
+    analyzer._lidarr_find_artist('R1', 'http://lidarr', {'X-Api-Key': 'key'})
+    assert len(asked) == 1 and asked[0][0] == 'R1' and set(asked[0][1]) == {f't{i}' for i in range(12)}
+
+
+def test_followed_artists_bring_their_recent_songs_the_library_lacks(monkeypatch):
+    import following
+    import taste
+    analyzer = _grouped(monkeypatch)
+    analyzer._deezer_artist = lambda name: (7 if name == 'R1' else None, True)
+    seen = {}
+
+    def recent(artist_id, name, limit, owned):
+        seen.update(id=artist_id, limit=limit, owned=owned('R1', 't1'), new=owned('R1', 'Brand New'))
+        return [{'artist': name, 'title': 'Brand New', 'album': 'Single', 'released': '2026-12-10'}]
+    monkeypatch.setattr(following, 'recent_songs', recent)
+    got = []
+    analyzer.download_recommended_music = lambda recs, **kw: got.append((recs, kw)) or recs
+    assert analyzer.download_recent_songs(['R1', 'Not on Deezer']) == 1
+    assert seen == {'id': 7, 'limit': following.SONGS_PER_ARTIST, 'owned': True, 'new': False}
+    recs, kw = got[0]
+    assert recs[0]['source'] == taste.NEW_RELEASE and 'target_dir' not in kw       # on probation like any pick
+
+

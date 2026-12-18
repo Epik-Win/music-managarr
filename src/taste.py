@@ -71,7 +71,7 @@ FAVOURITES_READ = 40              # favourite artists whose Plex metadata is rea
 FAVOURITES_PER_GROUP = 10         # ... and of each taste group
 GROUP_MIN_SONGS = max(1, int(_env_float('TASTE_GROUP_MIN_SONGS', 10)))
 GROUP_MIN_SHARE = _env_float('TASTE_GROUP_MIN_SHARE', 0.03)
-TOP_ARTISTS_PER_GROUP = max(1, int(_env_float('TOP_ARTISTS_PER_GROUP', 3)))
+TOP_ARTISTS_PER_GROUP = max(1, int(_env_float('TOP_ARTISTS_PER_GROUP', 1)))
 SONIC_GROUP_LOOKUPS = 300         # liked songs without genres placed by sound, at most
 MIN_FIT = _env_float('TASTE_MIN_FIT', 0.35)
 PICKS_PER_ARTIST = max(1, int(_env_float('TASTE_PICKS_PER_ARTIST', 2)))
@@ -92,7 +92,9 @@ SIMILAR_ARTIST = 'similar_artist'       # Plex's similar artists of the favourit
 TRENDING = 'trending'
 POPULAR_PLAYLIST = 'popular_playlist'
 ALBUM_COMPLETION = 'album_completion'
-SOURCES = (SIMILAR_SONG, SONG_RADIO, ARTIST_RADIO, SIMILAR_ARTIST, TRENDING, POPULAR_PLAYLIST, ALBUM_COMPLETION)
+NEW_RELEASE = 'new_release'             # a followed artist's recent song (following.py)
+SOURCES = (SIMILAR_SONG, SONG_RADIO, ARTIST_RADIO, SIMILAR_ARTIST, TRENDING, POPULAR_PLAYLIST, ALBUM_COMPLETION,
+           NEW_RELEASE)
 LOOKUP_SOURCES = {'lastfm_similar': SIMILAR_SONG, 'ytmusic_radio': SONG_RADIO, 'deezer_artist_radio': ARTIST_RADIO}
 
 # (group, words of a genre that put a song in it). A genre such as "Pop/Rock"
@@ -458,7 +460,7 @@ class Profile:
             'seeds': [f"{s.artist} - {s.title}" for s in self.seeds],
             'source_weights': {k: round(v, 2) for k, v in sorted(self.weights.items())},
             'groups': [{'group': g, 'share': round(share, 3), 'liked_songs': self.group_songs.get(g, 0),
-                        'top_artists': [self.names.get(a, a) for a in self.top_artists()[g]]}
+                        'top_artists': [self.names.get(a, a) for a in self.top_artists(3)[g]]}
                        for g, share in sorted(self.groups.items(), key=lambda x: -x[1])],
         }
 

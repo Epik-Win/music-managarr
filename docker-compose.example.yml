@@ -54,7 +54,7 @@ services:
       - USER_ACTIVITY_WINDOW_DAYS=30
       - PREFERENCE_CONFIDENCE_THRESHOLD=0.95
       - MIN_TRACKS_FOR_CONFIDENCE=10
-      - TOP_ARTIST_LIMIT=5
+      - TOP_ARTISTS_PER_GROUP=1                  # followed artists per kind of music, recent releases only
 
       # Library review (docs/library.md)
       - ENABLE_AUTO_DELETE=true

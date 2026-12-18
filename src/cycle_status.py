@@ -30,7 +30,7 @@ SOURCES = (
     ('discord_requests', '📨', 'Requests'),
     ('similar_tracks', '🎯', 'Your taste'),
     ('trending', '📈', 'Trending'),
-    ('top_artists', '🎤', 'Top artists'),
+    ('top_artists', '🆕', 'New releases'),
     ('user_playlists', '🎧', 'Popular playlists'),
     ('album_completion', '💿', 'Album completion'),
 )

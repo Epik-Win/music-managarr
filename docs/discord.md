@@ -31,7 +31,7 @@ The channel keeps two bot messages pinned at its bottom:
   ([downloads.md](downloads.md#deezer-login-arl)). Every user has a line:
   running (with its stage and the songs so far), waiting for their turn
   tonight, finished (the new songs, by source: requests, your taste,
-  trending, top artists, popular playlists, album completion), stopped on an
+  trending, new releases, popular playlists, album completion), stopped on an
   error, or skipped (and why), and what the last nightly check said about
   them (a cycle tonight, or not yet and why: "12 of 40 plays since the last
   cycle", "no plays in the last 3 days"). Then the library (songs, on

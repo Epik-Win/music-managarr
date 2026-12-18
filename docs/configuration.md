@@ -39,14 +39,14 @@ in `.env` (see `.env.example`); `docker-compose.example.yml` passes them in.
 | `PREFERENCE_CONFIDENCE_THRESHOLD` | `0.95` | Taste confidence a user needs before automatic downloads. |
 | `MIN_TRACKS_FOR_CONFIDENCE` | `50` | Played or rated tracks needed for a confidence value. |
 | `SCORE_THRESHOLD` | `0.3` | Score from which a track counts as liked (taste model, confidence). |
-| `TOP_ARTISTS_PER_GROUP` | `3` | Favourite artists of each of a user's taste groups followed in Lidarr. |
-| `TOP_ARTIST_LIMIT` | `5` | Favourite artists followed for a user whose songs fall in no taste group, or whose taste isn't known (their recent listening). |
+| `TOP_ARTISTS_PER_GROUP` | `1` | Favourite artists followed per taste group of a user, for their recent releases ([lidarr.md](lidarr.md#following-recent-releases-only)). |
+| `FOLLOW_RELEASE_DAYS` / `FOLLOW_SONGS` | `60` / `5` | How recent a followed artist's release has to be, and how many of their recent songs MusicAI gets itself per cycle. |
 | `TASTE_GROUP_MIN_SONGS` / `TASTE_GROUP_MIN_SHARE` | `10` / `0.03` | Liked songs, and share of what a user likes, a kind of music needs to be one of their taste groups. |
 | `ENABLE_TIKTOK_TRENDING` | `false` | Include TikTok in trending discovery. |
 | `TRENDING_PLAYLIST_NAME` | `Trending Now for You` | Each user's playlist of their last cycle's trending songs (charts, popular playlists). A playlist titled "Trending Now" is renamed to it. |
 | `SIMILAR_PLAYLIST_NAME` | `You Might Like` | Each user's playlist of their last cycle's songs picked from their taste (songs like their loved ones, similar artists' top songs, album completion). Both are removed when the cycle is skipped or brings nothing for them. |
 | `ALBUM_COMPLETION_SCORE` / `ALBUM_COMPLETION_MIN_LOVED` | `0.55` / `3` | Album completion only for albums a user clearly loves: this many of its songs scoring this much (or rated 4★+). |
-| `ALBUM_COMPLETION_MAX_ALBUMS` / `ALBUM_COMPLETION_MAX_TRACKS` | `2` / `30` | Albums completed per cycle; an album missing more songs than this is left alone. |
+| `ALBUM_COMPLETION_MAX_ALBUMS` / `ALBUM_COMPLETION_MAX_TRACKS` | `2` / `30` | Albums completed per cycle (`0`: none); an album missing more songs than this is left alone. |
 | `LASTFM_SIMILARITY_THRESHOLD` | `0.85` | Minimum Last.fm match for similar tracks (only while a user's taste isn't known yet). |
 
 ## Taste
@@ -79,6 +79,7 @@ See [library.md](library.md).
 | `PROBATION_DELETE_SCORE` / `PROBATION_DELETE_SCORE_LOW` | `0.15` / `0.45` | The probation bar with `DISK_PLENTY_GB` or more free / at `DISK_LOW_GB`: below it after `PROBATION_DAYS`, a probationary song is deleted. |
 | `PROBATION_DAYS` | `30` | Days a song spends on probation before its score can get it deleted. |
 | `DISK_PLENTY_GB` | `100` | Free space from which the probation bar is at its lowest. |
+| `ALBUM_WEIGHT` | `0.05` | What a song's score gains at most from its album, when people like the album's other songs. |
 | `PROBATION_PENALTY` | `0.3` | Lowers a probationary song's score when choosing what to delete for space. |
 | `DISK_LOW_GB` / `DISK_TARGET_GB` | `10` / `20` | Free space that starts / ends deleting for space. |
 | `DISK_DELETE_MAX` | `250` | Most songs deleted for space per review. |

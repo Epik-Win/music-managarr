@@ -1,11 +1,17 @@
 """The library review: which songs stay, run after each night's download cycles.
 
+The library is for songs its listeners love and play. Albums they like are
+kept together where possible: a song counts a little more when people like the
+other songs of its album (ALBUM_WEIGHT). That weight is small on purpose: a
+song people dislike goes even when its album is left with holes, and whoever
+brought it (a cycle, a request, Lidarr) makes no difference.
+
 Every song lives in albums/. A song MusicAI picks on its own starts on
 probation (library_state); disliked songs are put on the soon-to-go list.
 On a night some listeners get a download cycle (cycle_activity.py), the
 manager runs this review after their cycles have refreshed their scores
-(`--when end`), and before the downloads if the disk is already low
-(`--when start`):
+(`--when end`). Every night, cycles or not, it frees disk space when little is
+left (`--when start`):
 
 A song is judged only on what its listeners did with it: played it, skipped
 it (did not listen to the end), rated it or kept it in a playlist of their
@@ -27,20 +33,21 @@ and requests), stored by their cycle; 0 for a song they dislike.
    filling disk keeps fewer probationary songs. Younger songs wait, so
    everyone has PROBATION_DAYS to listen to them.
 3. **Disk space** — when free space is below DISK_LOW_GB, songs are deleted
-   until DISK_TARGET_GB is free: soon-to-go songs first, then every other
-   song by judgment (0 for a song nobody heard), a probationary song's
-   lowered by PROBATION_PENALTY so it goes before a permanent song judged the
-   same. Songs added since the night's cycles began are not touched. At most
+   until DISK_TARGET_GB is free: soon-to-go songs first, then the songs
+   whose every listener dislikes them, then every other song by judgment (0
+   for a song nobody heard), a probationary song's lowered by
+   PROBATION_PENALTY so it goes before a permanent song judged the same.
+   Between songs judged alike, the one on an album people like stays. Songs added since the night's cycles began are not touched. At most
    DISK_DELETE_MAX songs go per review, since other data on the same disk can
    fill it and the library should not pay for all of it.
 
 Judgments are taken per user (each user's own database) and the best one
 counts: a song one user loves stays even if the others never play it.
-Never deleted: songs Lidarr keeps (files of albums it monitors — it would
-download them again), songs judged GRADUATION_SCORE or more, and songs
-Plex does not know yet. Every deleted song is blacklisted for every user so
-no cycle downloads it again. Nothing is deleted while ENABLE_AUTO_DELETE is
-off, or while Lidarr cannot say which songs it keeps.
+Never deleted: songs judged GRADUATION_SCORE or more, and songs Plex does
+not know yet. A song Lidarr has is deleted by Lidarr and its album
+unmonitored, so Lidarr doesn't download it again, and every deleted song is
+blacklisted for every user so no cycle does. Nothing is deleted while
+ENABLE_AUTO_DELETE is off, or while Lidarr can't be asked.
 
     python3 library_review.py --when end [--dry-run]
 """
@@ -71,6 +78,8 @@ GRADUATION_SCORE = _env_float("GRADUATION_SCORE", 0.55)
 PROBATION_DELETE_SCORE = _env_float("PROBATION_DELETE_SCORE", 0.15)
 PROBATION_DELETE_SCORE_LOW = _env_float("PROBATION_DELETE_SCORE_LOW", 0.45)
 PROBATION_PENALTY = _env_float("PROBATION_PENALTY", 0.3)
+ALBUM_WEIGHT = _env_float("ALBUM_WEIGHT", 0.05)
+LIKED = 0.3                       # a judgment from which a song counts as liked (taste.LIKED)
 DISK_LOW_GB = _env_float("DISK_LOW_GB", 10)
 DISK_TARGET_GB = _env_float("DISK_TARGET_GB", 20)
 DISK_PLENTY_GB = _env_float("DISK_PLENTY_GB", 100)
@@ -148,15 +157,17 @@ def plex_tracks_by_path(section) -> Dict[str, object]:
     return by_path
 
 
-def lidarr_kept_paths() -> Optional[Set[str]]:
-    """Lidarr's files in albums it monitors; None when Lidarr can't be asked."""
+def load_lidarr() -> Tuple[bool, Optional[object]]:
+    """(whether songs may be deleted, Lidarr's catalog or None without a
+    Lidarr). A deleted song's album has to be unmonitored, or Lidarr downloads
+    the song again, so nothing is deleted while Lidarr can't be asked."""
     try:
         from lidarr_catalog import LidarrCatalog
         catalog = LidarrCatalog.from_env()
-        return set() if catalog is None else catalog.load().kept_track_file_paths()
+        return True, catalog.load() if catalog is not None else None
     except Exception as exc:
-        logger.warning(f"Lidarr can't be asked which songs it keeps: {exc}")
-        return None
+        logger.warning(f"Lidarr can't be asked, so it could download deleted songs again: {exc}")
+        return False, None
 
 
 def night_started() -> float:
@@ -192,6 +203,14 @@ def probation_bar(free: float) -> float:
         filled = (DISK_PLENTY_GB - free) / (DISK_PLENTY_GB - DISK_LOW_GB)
         bar = plenty + (low - plenty) * filled
     return min(round(bar, 3), GRADUATION_SCORE)
+
+
+def album_bonus(path: str, judged: Dict[str, float]) -> float:
+    """What a song gains from its album, 0 … ALBUM_WEIGHT: the share of the
+    album's other heard songs that people like. `judged` is the judgment of
+    every heard song of its folder, by path."""
+    others = [score for other, score in judged.items() if other != path]
+    return ALBUM_WEIGHT * sum(score >= LIKED for score in others) / len(others) if others else 0.0
 
 
 # -- deleting -----------------------------------------------------------------
@@ -286,13 +305,17 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
     scores = best_scores((t.key for t in by_path.values()), databases)
     score_of = lambda path: scores.get(by_path[path].key, 0.0) if path in by_path else 0.0
     heard = lambda path: path in by_path and by_path[path].key in scores
+    albums: Dict[str, Dict[str, float]] = {}
+    for path in by_path:
+        if heard(path):
+            albums.setdefault(os.path.dirname(path), {})[path] = score_of(path)
+    bonus = lambda path: album_bonus(path, albums.get(os.path.dirname(path), {}))
     started = night_started()
     ripe = probation_ripe_before()
-    done: Dict[str, List[str]] = {"graduated": [], "probation_deleted": [], "space_deleted": [], "kept_by_lidarr": [],
-                                  "not_heard_yet": []}
+    done: Dict[str, List[str]] = {"graduated": [], "probation_deleted": [], "space_deleted": [], "not_heard_yet": []}
     rel = lambda p: os.path.relpath(p, root)
 
-    kept = lidarr_kept_paths()
+    lidarr_answers, catalog = load_lidarr()
     probation = library_state.songs(library_state.PROBATION)
 
     for path, _since in probation:
@@ -301,17 +324,12 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
             logger.info(f"🎓 Graduated (judged {score_of(path):.2f}): {rel(path)}")
             if not dry_run:
                 library_state.unmark(path, library_state.PROBATION)
-        elif kept and path in kept:
-            # Lidarr monitors its album: it is part of the permanent library.
-            done["kept_by_lidarr"].append(path)
-            if not dry_run:
-                library_state.unmark(path, library_state.PROBATION)
 
-    can_delete = ENABLE_AUTO_DELETE and kept is not None
+    can_delete = ENABLE_AUTO_DELETE and lidarr_answers
     if not ENABLE_AUTO_DELETE:
         logger.info("ENABLE_AUTO_DELETE is off: nothing is deleted")
-    elif kept is None:
-        logger.warning("Lidarr can't say which songs it keeps: nothing is deleted this time")
+    elif not lidarr_answers:
+        logger.warning("Lidarr can't be asked: nothing is deleted this time")
 
     def remove(path: str, reason: str, bucket: str) -> bool:
         title, artist = _tags(path)
@@ -320,8 +338,11 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
         if dry_run:
             return True
         try:
-            delete_song(path, root)
-        except OSError as exc:
+            if catalog is not None:
+                # Lidarr deletes a file it has and stops wanting its album.
+                catalog.forget_track_file(path)
+            delete_song(path, root, missing_ok=True)
+        except Exception as exc:
             logger.warning(f"Could not delete {rel(path)}: {exc}")
             done[bucket].pop()
             return False
@@ -335,13 +356,13 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
                     f"({PROBATION_DELETE_SCORE} at {DISK_PLENTY_GB:.0f} GB or more, "
                     f"{PROBATION_DELETE_SCORE_LOW} at {DISK_LOW_GB:.0f} GB)")
         for path, since in probation:
-            if path in done["graduated"] or path in done["kept_by_lidarr"] or since >= ripe:
+            if path in done["graduated"] or since >= ripe:
                 continue
             if path not in by_path:
                 continue
             if not heard(path):
                 done["not_heard_yet"].append(path)      # nobody played, skipped or rated it
-            elif score_of(path) < bar:
+            elif score_of(path) + bonus(path) < bar:
                 remove(path, f"Probation over, judged {score_of(path):.2f} < {bar:.2f} ({free:.0f} GB free)",
                        "probation_deleted")
 
@@ -353,16 +374,18 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
         on_probation = {p for p, _ in library_state.songs(library_state.PROBATION)}
         candidates = []
         for path, track in by_path.items():
-            if path in gone or (kept and path in kept) or not os.path.isfile(path):
+            if path in gone or not os.path.isfile(path):
                 continue
             score = score_of(path)
             added = getattr(track, "addedAt", None)
             added = added.timestamp() if added else 0
             if score >= GRADUATION_SCORE or added >= started:
                 continue                      # loved, or new tonight: not a candidate
-            effective = score - PROBATION_PENALTY if path in on_probation else score
-            # Soon-to-go songs first, then the lowest (penalised) score, then the oldest.
-            candidates.append((0 if path in to_go else 1, effective, added, path))
+            effective = score + bonus(path) - (PROBATION_PENALTY if path in on_probation else 0.0)
+            # Soon-to-go songs first, then those everyone who heard them
+            # dislikes, then the lowest (penalised) score, then the oldest.
+            disliked = heard(path) and score <= 0
+            candidates.append((0 if path in to_go else 1 if disliked else 2, effective, added, path))
         candidates.sort()
         # Free space is estimated from file sizes, so a dry run reports what a
         # real run would delete.
@@ -391,6 +414,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                         format="%(asctime)s - [%(levelname)s] - %(message)s")
+    free = free_gb(library_state._root())
+    if args.when == "start" and free >= DISK_LOW_GB:
+        logger.info(f"Disk space is fine ({free:.0f} GB free): nothing to clear")
+        return 0
     import plex_auth
     from plexapi.server import PlexServer
     plex = PlexServer(os.environ["PLEX_URL"], plex_auth.admin_token(), timeout=300)

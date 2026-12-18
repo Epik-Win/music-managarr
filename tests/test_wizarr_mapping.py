@@ -541,11 +541,11 @@ def test_a_night_runs_only_the_cycles_worth_it_and_reviews_after_them(tmp_path, 
     assert next_check > cycle_schedule.now() and cycle_schedule.next_check() == next_check
 
 
-def test_a_night_with_nobody_due_downloads_and_deletes_nothing(tmp_path, monkeypatch):
+def test_a_night_with_nobody_due_only_looks_at_the_disk(tmp_path, monkeypatch):
     import cycle_schedule
     manager, ran = _night_manager(tmp_path, monkeypatch, {'alice': False, 'bob': False})
     manager.run_night(cycle_schedule.now())
-    assert ran == []
+    assert ran == ['review start']
 
 
 def test_an_interrupted_night_carries_on_without_checking_again(tmp_path, monkeypatch):

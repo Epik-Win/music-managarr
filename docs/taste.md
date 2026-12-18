@@ -67,9 +67,11 @@ a play still going when MusicAI stops is not recorded.
 ones add, the disliked ones take off half as much. An artist with many loved
 songs and a few rated low is still a favourite. **Favourites** are ordered
 by that and by how much they were played lately. The first
-`TOP_ARTISTS_PER_GROUP` (3) of each taste group are the artists Lidarr follows
-for the user (the first `TOP_ARTIST_LIMIT` (5) favourites when no group is
-known); the list is redone in each download cycle.
+`TOP_ARTISTS_PER_GROUP` (1) of each taste group, or of all their music when no
+group is known, is the artist MusicAI follows for the user: only for what they
+release now ([lidarr.md](lidarr.md#following-recent-releases-only)). A
+favourite that is no artist (a channel, a soundtrack label) leaves the place
+to the next. The list is redone in each download cycle.
 
 ### Taste groups
 
@@ -95,7 +97,7 @@ group gets:
 - its share of every list of **picks**: one place each first, the rest in
   proportion to the shares, the groups taking turns. A group with too few
   candidates leaves its places to the others;
-- its `TOP_ARTISTS_PER_GROUP` **top artists**, followed in Lidarr.
+- its **followed artist** (`TOP_ARTISTS_PER_GROUP`), whose new songs it gets.
 
 A user whose songs fall in no group is read as one taste: one set of seeds
 and one ranking.
@@ -151,6 +153,7 @@ every source has picks to be judged by.
 | Trending charts | `CHART_PICKS` taken in turn from every chart (each song once, two per artist), the artists they already like first | The `CHART_PICKS` that fit best, shared by the taste groups (a song's group is its artist's, else the one the chart is named after); none if none fit |
 | Popular playlists | `CHART_PICKS` taken in turn from every playlist, the same way | The same as the charts |
 | Songs for "You Might Like" | Last.fm songs similar to the last songs played | `TASTE_PICKS` songs: like the seeds, and top songs of similar artists, shared by the taste groups |
+| New releases | The recent songs of the artist they played most lately | The recent songs of the favourite artist of each taste group, `FOLLOW_SONGS` each at most |
 | Album completion | The missing songs of albums they love | The same |
 
 ## Learning from what was picked
@@ -168,8 +171,9 @@ it counts for its source:
 
 A source's weight is `0.5 + (sum + 1) / (count + 2)`: 1.0 with nothing to
 judge, up to 1.5 for a source whose picks are loved, down to 0.5 for one
-whose picks go unheard or get deleted. The sources are similar songs, similar
-artists, trending, popular playlists and album completion.
+whose picks go unheard or get deleted. The sources are similar songs, song and
+artist radios, similar artists, trending, popular playlists, new releases and
+album completion.
 
 ## Picked for You
 
