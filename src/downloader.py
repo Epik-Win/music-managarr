@@ -4079,6 +4079,9 @@ class Downloader:
                 import acoustid  # type: ignore
                 import musicbrainzngs  # type: ignore  # noqa
                 logger.info("  ✓ AcoustID: API key set, libraries available")
+                if not os.environ.get('ACOUSTID_USER_KEY', '').strip():
+                    logger.warning("  ⚠️  AcoustID: ACOUSTID_USER_KEY not set; AcoustID refuses lookups without "
+                                   "a user's key from 2027-01-01 (acoustid.org/api-key)")
             except ImportError as _ie:
                 logger.warning(f"  ⚠️  AcoustID: key set but library missing — {_ie}")
         else:

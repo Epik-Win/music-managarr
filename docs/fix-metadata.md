@@ -337,7 +337,7 @@ looked up (its timing is checked like any other).
 | `METADATA_REPAIR_MAX_TRACKS` | `100` | Library tracks repaired per run (bounds fingerprinting API use). |
 | `PLEX_REFILE_ENABLED` | `false` | Re-file albums under the wrong artist instead of reporting them. |
 | `MERGER_DRY_RUN` | — | `true`: the album reconcile only reports. |
-| `ACOUSTID_API_KEY`, `ACRCLOUD_ACCESS_KEY`, `ACRCLOUD_ACCESS_SECRET`, `ACRCLOUD_HOST`, `AUDD_API_TOKEN` | — | Fingerprinting services. |
+| `ACOUSTID_API_KEY`, `ACOUSTID_USER_KEY`, `ACRCLOUD_ACCESS_KEY`, `ACRCLOUD_ACCESS_SECRET`, `ACRCLOUD_HOST`, `AUDD_API_TOKEN` | — | Fingerprinting services. |
 | `LYRICS_ID_ENABLED` | `true` | Identify by sung lyrics when fingerprinting finds nothing. |
 | `GENIUS_ACCESS_TOKEN` | — | Genius API client access token. |
 | `LYRICS_SYNC_ENABLED` / `LYRICS_SYNC_PER_PASS` | `true` / `300` | Line synced lyrics up with the singing ([Lyrics files](#lyrics-files)): on or off, songs checked per day. |

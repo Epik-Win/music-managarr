@@ -52,6 +52,30 @@ ACRCLOUD_HOST = os.environ.get('ACRCLOUD_HOST', '').strip()
 AUDD_API_TOKEN = os.environ.get('AUDD_API_TOKEN', '').strip()
 
 ACOUSTID_API_KEY = os.environ.get('ACOUSTID_API_KEY', '').strip()
+# The user's own key (acoustid.org/api-key), sent with every lookup next to the
+# application's key: AcoustID refuses lookups without one from 2027-01-01.
+ACOUSTID_USER_KEY = os.environ.get('ACOUSTID_USER_KEY', '').strip()
+ACOUSTID_LOOKUP_URL = 'https://api.acoustid.org/v2/lookup'
+
+
+def acoustid_match(file_path: str, timeout: float = 30) -> list:
+    """AcoustID's matches for a file, best first: (score, recording id,
+    title, artist), as acoustid.match gives them, with ACOUSTID_USER_KEY sent
+    along when it is set."""
+    import acoustid
+    duration, fingerprint = acoustid.fingerprint_file(file_path)
+    if isinstance(fingerprint, bytes):
+        fingerprint = fingerprint.decode('ascii')
+    params = {'format': 'json', 'client': ACOUSTID_API_KEY, 'duration': int(duration),
+              'fingerprint': fingerprint, 'meta': 'recordings'}
+    if ACOUSTID_USER_KEY:
+        params['user'] = ACOUSTID_USER_KEY
+    response = requests.post(ACOUSTID_LOOKUP_URL, data=params, timeout=timeout)
+    try:
+        data = response.json()
+    except ValueError:
+        raise acoustid.WebServiceError(f"AcoustID answered HTTP {response.status_code} without JSON")
+    return list(acoustid.parse_lookup_result(data))
 
 
 def _get_audio_duration(src_path: str) -> Optional[float]:
@@ -792,7 +816,7 @@ def _identify_with_acoustid(file_path: str) -> Optional[Dict[str, str]]:
     try:
         logger.debug(f"🔎 AcoustID: Starting fingerprint analysis on {file_path}")
         # Use acoustid lookup helper which returns candidate recordings (as a generator)
-        results = list(acoustid.match(ACOUSTID_API_KEY, file_path))  # Convert generator to list
+        results = acoustid_match(file_path)
         
         if not results:
             logger.debug(f"🔎 AcoustID: No matches found - song may not be in AcoustID/MusicBrainz database or audio quality too poor")

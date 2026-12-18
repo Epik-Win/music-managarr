@@ -129,7 +129,8 @@ See [fix-metadata.md](fix-metadata.md).
 | `METADATA_REPAIR_MAX_TRACKS` | `100` | Library tracks repaired per run. |
 | `PLEX_REFILE_ENABLED` | `false` | Re-file albums Plex lists under the wrong artist (ratings and playlist places kept); also when a fix's song stays under the old artist. |
 | `LAST_FM_API_KEY`, `DISCOGS_TOKEN` | — | Similar tracks; album metadata and art. |
-| `ACOUSTID_API_KEY` | — | AcoustID fingerprinting. |
+| `ACOUSTID_API_KEY` | — | AcoustID fingerprinting: the application's key (acoustid.org/new-application). |
+| `ACOUSTID_USER_KEY` | — | The user's own AcoustID key (acoustid.org/api-key), sent with every lookup; AcoustID refuses lookups without one from 2027-01-01. |
 | `ACRCLOUD_ACCESS_KEY`, `ACRCLOUD_ACCESS_SECRET`, `ACRCLOUD_HOST` | — | ACRCloud identification. |
 | `AUDD_API_TOKEN` | — | audd identification. |
 | `LYRICS_ID_ENABLED` | `true` | Identify by sung lyrics when fingerprinting finds nothing. |

@@ -122,3 +122,29 @@ def test_an_unconfirmed_suggestion_is_never_applied_on_its_own():
     known = {'artist': 'Unidentified', 'title': 'Rain', 'album': 'Rain'}
     answer = {'artist': 'Zobggaeli', 'title': 'Rain', 'votes': 1, 'unconfirmed': True}
     assert not fix_metadata._supported(known, answer, [answer], names=['Rain'])
+
+
+def test_acoustid_lookups_send_the_users_key_when_set(monkeypatch):
+    import sys
+    import audio_id
+    from types import SimpleNamespace
+    sent = []
+
+    class WebServiceError(Exception):
+        pass
+
+    fake = SimpleNamespace(fingerprint_file=lambda path: (212.4, b'AQADtE'), WebServiceError=WebServiceError,
+                           parse_lookup_result=lambda data: iter([(0.97, 'rec-1', 'A Song', 'An Artist')]
+                                                                 if data.get('status') == 'ok' else []))
+    monkeypatch.setitem(sys.modules, 'acoustid', fake)
+    monkeypatch.setattr(audio_id.requests, 'post', lambda url, data=None, timeout=None: sent.append((url, data))
+                        or SimpleNamespace(status_code=200, json=lambda: {'status': 'ok', 'results': []}))
+    monkeypatch.setattr(audio_id, 'ACOUSTID_API_KEY', 'app-key')
+    monkeypatch.setattr(audio_id, 'ACOUSTID_USER_KEY', 'user-key')
+    assert audio_id.acoustid_match('/music/a.flac') == [(0.97, 'rec-1', 'A Song', 'An Artist')]
+    url, params = sent[0]
+    assert url.startswith('https://api.acoustid.org/') and params['user'] == 'user-key'
+    assert params['client'] == 'app-key' and params['duration'] == 212 and params['fingerprint'] == 'AQADtE'
+    monkeypatch.setattr(audio_id, 'ACOUSTID_USER_KEY', '')
+    audio_id.acoustid_match('/music/a.flac')
+    assert 'user' not in sent[1][1]
