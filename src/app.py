@@ -1614,9 +1614,9 @@ class MusicAIAnalyzer:
             logger.info(f"Followed for {group}: {', '.join(chosen) or 'nobody'}")
         return [artist for _, artist in top]
 
-    def _liked_titles(self, artist_name, limit=12):
-        """Titles of this artist's songs the user likes most: what the artist
-        is recognised by (following.py)."""
+    def _liked_titles(self, artist_name, limit=100):
+        """Titles of this artist's songs here, the ones the user likes most
+        first: what the artist is recognised by (following.py)."""
         import taste
         key, profile = taste.artist_key(artist_name), getattr(self, 'taste', None)
         if profile is not None and profile.by_key:
@@ -1664,13 +1664,14 @@ class MusicAIAnalyzer:
         if artist_name in cache:
             return cache[artist_name]
         try:
-            found = following.Lidarr(lidarr_url, headers['X-Api-Key']).find(artist_name, self._liked_titles(artist_name))
+            found = following.Lidarr(lidarr_url, headers['X-Api-Key']).find(
+                artist_name, self._liked_titles(artist_name), self._deezer_artist(artist_name)[0])
         except Exception as exc:
             logger.warning(f"[LIDARR] {artist_name} not looked up: {str(exc)[:160]}")
             return None
         cache[artist_name] = found
         if found is None:
-            logger.info(f"[LIDARR] MusicBrainz has no '{artist_name}' with the songs this user likes; "
+            logger.info(f"[LIDARR] MusicBrainz has no '{artist_name}' with the songs here; "
                         "their new songs come from Deezer alone")
         elif following.norm(found.get('artistName')) != following.norm(artist_name):
             logger.info(f"[LIDARR] {artist_name} is listed as {found.get('artistName')}")

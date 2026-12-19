@@ -31,10 +31,16 @@ for what they release now; a back catalogue would fill the disk with songs
 nobody asked for (`following.py`).
 
 - **Finding the artist.** Lidarr's search knows only an artist's main
-  MusicBrainz name, and takes any namesake. MusicAI looks for the MusicBrainz
-  artist of that name or alias who recorded a song the user likes, and gives
-  Lidarr their MusicBrainz id. An artist whose files Lidarr already has is
-  that artist.
+  MusicBrainz name, and takes any namesake. MusicAI finds the artist on Deezer
+  by their songs in the library, then the MusicBrainz artist whose entry links
+  to that Deezer page, whatever their name there; without such a link, the one
+  of that name or alias who recorded one of the songs. Lidarr is given their
+  MusicBrainz id. An artist whose files Lidarr already has is that artist.
+- **Artists MusicBrainz doesn't have.** Lidarr can't follow them until
+  someone adds them there. MusicAI doesn't: MusicBrainz wants its edits
+  checked by a person, or made by a bot its team has approved. A release can
+  be added by hand from its Deezer page with
+  [Harmony](https://harmony.pulsewidth.org.uk).
 - **What Lidarr wants.** Followed artists get a metadata profile of their
   own, "MusicAI followed" (albums, EPs and singles; made on first use), as
   the usual studio-albums-only profile hides singles. Releases of the last

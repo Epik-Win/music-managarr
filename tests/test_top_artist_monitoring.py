@@ -254,14 +254,17 @@ def test_a_name_neither_deezer_nor_lidarr_knows_by_its_songs_cannot_be_followed(
     assert analyzer._can_follow('Some Anime OST')
 
 
-def test_an_artist_is_looked_up_by_the_songs_the_user_likes_most(monkeypatch):
+def test_an_artist_is_looked_up_by_their_songs_here_and_their_deezer_page(monkeypatch):
     import following
     analyzer = _grouped(monkeypatch)
     asked = []
-    monkeypatch.setattr(following.Lidarr, 'find', lambda self, name, titles: asked.append((name, titles)) or None)
+    analyzer._deezer_artist = lambda name: (7, True)
+    monkeypatch.setattr(following.Lidarr, 'find',
+                        lambda self, name, titles, deezer_id: asked.append((name, titles, deezer_id)) or None)
     assert analyzer._lidarr_find_artist('R1', 'http://lidarr', {'X-Api-Key': 'key'}) is None
     analyzer._lidarr_find_artist('R1', 'http://lidarr', {'X-Api-Key': 'key'})
-    assert len(asked) == 1 and asked[0][0] == 'R1' and set(asked[0][1]) == {f't{i}' for i in range(12)}
+    assert len(asked) == 1 and asked[0][0] == 'R1' and asked[0][2] == 7
+    assert set(asked[0][1]) >= {f't{i}' for i in range(12)}
 
 
 def test_followed_artists_bring_their_recent_songs_the_library_lacks(monkeypatch):

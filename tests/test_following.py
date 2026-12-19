@@ -48,6 +48,22 @@ def test_an_artist_with_no_song_in_common_is_nobody():
     assert following.musicbrainz_artist('Sora Vale', [], get=mb, sleep=lambda s: None) is None
 
 
+def test_an_artist_is_found_by_the_deezer_page_musicbrainz_links_to():
+    asked = []
+
+    def pages(*artists, status=200):
+        def get(url, params, headers, timeout):
+            asked.append((url, params['resource']))
+            return answer({'relations': [{'artist': {'id': a}} for a in artists]}, status)
+        return get
+    by_link = lambda get, deezer_id=7: following.musicbrainz_by_deezer(deezer_id, get=get, sleep=lambda s: None)
+    assert by_link(pages(ARTIST)) == ARTIST
+    assert asked == [('https://musicbrainz.org/ws/2/url', 'https://www.deezer.com/artist/7')]
+    assert by_link(pages(status=404)) is None and len(asked) == 2            # no such page: not asked again
+    assert by_link(pages(ARTIST, NAMESAKE)) is None                          # a page two artists share says nothing
+    assert by_link(pages(ARTIST), None) is None and len(asked) == 3
+
+
 def test_a_busy_musicbrainz_is_asked_again_and_silence_is_not_an_answer():
     waits = []
     mb = MusicBrainz([('Quiet Harbor', ARTIST)], busy=2)
@@ -69,6 +85,17 @@ def test_deezers_artist_is_the_one_with_the_listeners_song():
                                   {'title': 'Quiet Harbor (Live)', 'artist': {'id': 7, 'name': 'SORA VALE'}}]}, routes={})
     assert following.deezer_artist('Sora Vale', ['Quiet Harbor'], get=get) == 7
     assert following.deezer_artist('Sora Vale', ['Unknown Song'], get=get) is None
+
+
+def test_deezers_artist_is_also_known_by_their_releases():
+    found = {'data': [{'id': 1, 'name': 'Sora Vale'}, {'id': 2, 'name': 'sora vale'}, {'id': 3, 'name': 'Sora Vale Band'}]}
+    get = deezer(search={'data': []}, routes={'/search/artist': found,
+                                              '/artist/1/albums': {'data': [{'title': 'Someone Else'}]},
+                                              '/artist/2/albums': {'data': [{'title': 'Paper Boats (feat. Ilo)'}]},
+                                              '/artist/3/albums': {'data': [{'title': 'Paper Boats'}]}})
+    many = [f'Only here {n}' for n in range(20)]
+    assert following.deezer_artist('Sora Vale', many + ['Paper Boats'], get=get) == 2
+    assert following.deezer_artist('Sora Vale', many, get=get) is None       # a namesake, as far as anyone knows
 
 
 RELEASES = {
@@ -203,10 +230,12 @@ def test_when_lidarr_cannot_read_the_releases_the_artist_stays_unfollowed():
 def test_lidarrs_artist_is_found_by_its_files_or_by_musicbrainz_id(monkeypatch):
     asked = []
     monkeypatch.setattr(following, 'musicbrainz_artist', lambda name, titles: asked.append(name) or ARTIST)
+    monkeypatch.setattr(following, 'musicbrainz_by_deezer', lambda deezer_id: ARTIST if deezer_id == 7 else None)
     fake = FakeLidarr()
     assert client(fake).find('Sora Vale', ['Quiet Harbor'])['id'] == 5 and asked == ['Sora Vale']
     fake.artists = []
     assert client(fake).find('Sora Vale', ['Quiet Harbor'])['foreignArtistId'] == ARTIST
+    assert client(fake).find('Renamed Since', [], 7)['foreignArtistId'] == ARTIST and len(asked) == 2
     fake.artists = [{'id': 8, 'artistName': 'sora  vale', 'foreignArtistId': 'z', 'statistics': {'trackFileCount': 3}}]
     asked.clear()
     assert client(fake).find('Sora Vale', [])['id'] == 8 and asked == []

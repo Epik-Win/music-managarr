@@ -8,11 +8,13 @@ FOLLOW_RELEASE_DAYS days, and what they release from then on.
 **Who the artist is.** A name is not enough: MusicBrainz, which Lidarr knows
 artists by, lists some under another main name (a composer under the Japanese
 spelling, a rapper under a newer stage name) and has many namesakes. An
-artist is identified by the songs of theirs the listener likes: the
-MusicBrainz artist of that name *or alias* who recorded one of them
-(`musicbrainz_artist`), and the Deezer artist of that name who has one
-(`deezer_artist`). Without such a song in common nobody is followed, as
-following a namesake would download a stranger's music.
+artist is identified by the songs of theirs in the library, the listener's
+favourites first: the Deezer artist of that name who has one of them
+(`deezer_artist`), then the MusicBrainz artist whose entry links to that Deezer
+page (`musicbrainz_by_deezer`), whatever their name there, or else the one of
+that name *or alias* who recorded one of the songs (`musicbrainz_artist`).
+Without such a song in common nobody is followed, as following a namesake
+would download a stranger's music.
 
 **Where the releases come from.**
 
@@ -90,20 +92,40 @@ def _quoted(text: str) -> str:
 
 
 def _musicbrainz(entity: str, query: str, get: Callable, sleep: Callable) -> dict:
-    """One MusicBrainz search. Its servers often turn requests away for a
-    moment, so it is tried again, each time a little later."""
+    """One MusicBrainz search."""
+    return _ask_musicbrainz(entity, {'query': query, 'limit': 100}, get, sleep) or {}
+
+
+def _ask_musicbrainz(path: str, params: dict, get: Callable, sleep: Callable) -> Optional[dict]:
+    """One MusicBrainz request; None when it has no such thing. Its servers
+    often turn requests away for a moment, so it is tried again, each time a
+    little later."""
     error = ''
     for attempt in range(MUSICBRAINZ_TRIES):
         sleep(MUSICBRAINZ_PAUSE * (1 + attempt))
         try:
-            response = get(MUSICBRAINZ + entity, params={'query': query, 'fmt': 'json', 'limit': 100},
+            response = get(MUSICBRAINZ + path, params={**params, 'fmt': 'json'},
                            headers={'User-Agent': USER_AGENT}, timeout=30)
             if response.status_code == 200:
                 return response.json()
+            if response.status_code == 404:
+                return None
             error = f"HTTP {response.status_code}"
         except (requests.RequestException, ValueError) as exc:
             error = str(exc)
     raise Unavailable(f"MusicBrainz did not answer: {error[:120]}")
+
+
+def musicbrainz_by_deezer(artist_id: Optional[int], get: Optional[Callable] = None,
+                          sleep: Optional[Callable] = None) -> Optional[str]:
+    """The MusicBrainz id of the artist whose entry there links to this Deezer
+    artist's page; None when no entry does, or several do."""
+    if not artist_id:
+        return None
+    page = _ask_musicbrainz('url', {'resource': f'https://www.deezer.com/artist/{artist_id}', 'inc': 'artist-rels'},
+                            get or requests.get, sleep or time.sleep) or {}
+    ids = {(r.get('artist') or {}).get('id') for r in page.get('relations') or []} - {None}
+    return ids.pop() if len(ids) == 1 else None
 
 
 def musicbrainz_artist(name: str, titles: Iterable[str], get: Optional[Callable] = None,
@@ -149,8 +171,9 @@ def _deezer(path: str, get: Callable, **params) -> dict:
 def deezer_artist(name: str, titles: Iterable[str], get: Optional[Callable] = None) -> Optional[int]:
     """Deezer's id of the artist of this name who has one of these songs.
     Plain words are searched for: Deezer's `artist:"..."` filter misses
-    artists it has."""
-    get, votes = get or requests.get, Counter()
+    artists it has. When the first songs lead nowhere, the titles of the
+    releases of Deezer's artists of that name are compared with all of them."""
+    get, votes, titles = get or requests.get, Counter(), list(titles)
     for title in plain_titles(titles, 10):
         if votes and votes.most_common(1)[0][1] >= 2:
             break
@@ -159,7 +182,14 @@ def deezer_artist(name: str, titles: Iterable[str], get: Optional[Callable] = No
             if norm(artist.get('name')) == norm(name) and norm(title) in norm(track.get('title')):
                 votes[artist['id']] += 1
                 break
-    return votes.most_common(1)[0][0] if votes else None
+    if not votes and titles:
+        known = {norm(t) for t in plain_titles(titles, len(titles))}
+        for artist in _deezer('/search/artist', get, q=name, limit=10).get('data') or []:
+            if norm(artist.get('name')) == norm(name):
+                releases = _deezer(f"/artist/{artist['id']}/albums", get, limit=200).get('data') or []
+                votes[artist['id']] = len({norm(t) for t in plain_titles([r.get('title') for r in releases], 200)} & known)
+    best = votes.most_common(1)
+    return best[0][0] if best and best[0][1] else None
 
 
 def _new_recording(track_id: int, released: str, get: Callable) -> bool:
@@ -228,14 +258,15 @@ class Lidarr:
             self._artists = self.call('GET', 'artist')
         return self._artists
 
-    def find(self, name: str, titles: Iterable[str]) -> Optional[dict]:
+    def find(self, name: str, titles: Iterable[str], deezer_id: Optional[int] = None) -> Optional[dict]:
         """Lidarr's record of the artist, or None when it has no such artist:
         the one of this name whose files are in the library, else the one
-        MusicBrainz identifies by the listener's songs."""
+        MusicBrainz links to their Deezer page (`deezer_id`), else the one it
+        identifies by the listener's songs."""
         for artist in self.artists():
             if norm(artist.get('artistName')) == norm(name) and (artist.get('statistics') or {}).get('trackFileCount'):
                 return artist
-        mbid = musicbrainz_artist(name, titles)
+        mbid = musicbrainz_by_deezer(deezer_id) or musicbrainz_artist(name, titles)
         if not mbid:
             return None
         known = next((a for a in self.artists() if a.get('foreignArtistId') == mbid), None)
