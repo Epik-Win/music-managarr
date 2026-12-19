@@ -1051,3 +1051,60 @@ def test_a_true_recording_that_cant_be_fetched_after_a_name_fix_says_so(monkeypa
         {'artist': 'Example Act & Guest Singer', 'title': 'Far Away', 'album': 'Example Act', 'votes': 6}])
     written, stats = run(monkeypatch, ('Example Act', 'Live Album', 'Other Song (Live)'), None, art='embedded')
     assert stats['unresolved'][0]['reason'].startswith('with the names corrected the audio is')
+
+
+# -- a song tagged with its uploader's name ---------------------------------------------
+
+UPLOAD = ('Sword Channel', 'Duel', 'Some Show OST The Duel Theme')
+
+
+def _cue(**more):
+    """AcoustID's answer for a composer's soundtrack cue."""
+    return dict({'artist': '空谷 宙', 'title': 'AB_12', 'album': 'Some Show Box', 'service': 'AcoustID', 'votes': 1,
+                 'score': 0.87, 'sources': 7, 'duration': 197}, **more)
+
+
+def _as_an_upload(monkeypatch):
+    """The tagged names exist as a channel's upload of the same length."""
+    import artwork
+    monkeypatch.setattr(metadata_repair, 'audio_duration', lambda p: 195)
+    monkeypatch.setattr(artwork, 'own_upload_matches', lambda a, t, d, tolerance=3: True)
+
+
+def test_a_song_heard_whole_is_its_composers_not_the_channels_that_uploaded_it(monkeypatch):
+    _as_an_upload(monkeypatch)
+    slice_of_another = {'artist': 'Sora Vale', 'title': 'Other Cue', 'album': 'Some Show OST 1', 'votes': 1}
+    written, stats = run(monkeypatch, UPLOAD, slice_of_another, _cue())
+    assert written == [{'artist': '空谷 宙', 'album': 'Some Show Box', 'title': 'AB_12 (The Duel Theme)'}]
+    assert stats['fixed'] == 1
+
+
+@pytest.mark.parametrize('weaker', [{'score': 0.5}, {'sources': 1}, {'duration': 240}, {'duration': None}])
+def test_a_match_that_is_not_the_whole_song_does_not_rename_it(monkeypatch, weaker):
+    _as_an_upload(monkeypatch)
+    written, _ = run(monkeypatch, UPLOAD, _cue(**weaker))
+    assert written == []
+
+
+def test_a_released_song_keeps_its_names_against_a_whole_match(monkeypatch):
+    _as_an_upload(monkeypatch)
+    monkeypatch.setattr(metadata_repair, 'release_listing', lambda a, t, d, tolerance=3: {
+        'album': UPLOAD[1], 'title': UPLOAD[2], 'source': 'Deezer'})
+    assert run(monkeypatch, UPLOAD, _cue())[0] == []
+
+
+def test_the_artist_is_written_as_the_library_already_does(tmp_path, monkeypatch):
+    for folder, songs in (('Sora Vale', 3), ('SORA VALE', 1), ('Sora Valentine', 9)):
+        (tmp_path / folder / 'Album').mkdir(parents=True)
+        for i in range(songs):
+            (tmp_path / folder / 'Album' / f'{i}.mp3').write_bytes(b'x')
+    monkeypatch.setattr(fix_metadata, '_library_root_of', lambda path: str(tmp_path))
+    assert fix_metadata._library_spelling(['空谷 宙', 'Sorà Vale'], '/x.mp3') == 'Sora Vale'
+    assert fix_metadata._library_spelling(['空谷 宙'], '/x.mp3') is None
+
+
+def test_only_a_catalogue_number_gets_the_songs_usual_name():
+    named = fix_metadata._with_its_usual_name
+    assert named('AB_12', 'Some Show OST The Duel Theme') == 'AB_12 (The Duel Theme)'
+    assert named('AB_12', 'AB_12') == 'AB_12' and named('AB_12', 'Duel') == 'AB_12'
+    assert named('Highway 12', 'Some Show OST The Duel Theme') == 'Highway 12'

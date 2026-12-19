@@ -51,7 +51,7 @@ import logging
 import os
 import re
 import time
-from typing import Dict, Optional
+from typing import Dict, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +179,41 @@ def _supported(known: dict, answer: dict, answers: list, names: Optional[list] =
     if not known["title"] and (not known["artist"] or artists_agree(known["artist"], answer.get("artist"))):
         return True
     return any(a is not answer and _same_title(title, a.get("title", "")) for a in answers)
+
+
+WHOLE_MATCH_SCORE = 0.8           # AcoustID's, from which the whole file is that recording
+
+
+def _whole_recording(answer: dict, file_len: Optional[float]) -> bool:
+    """AcoustID heard this recording in the whole file, not in a slice: a high
+    score, the recording's own length, and the name submitted by more than one
+    person. A sample, an intro or a mislabelled upload has not all three."""
+    return bool(file_len and answer.get("duration") and (answer.get("score") or 0) >= WHOLE_MATCH_SCORE
+                and (answer.get("sources") or 0) >= 2 and abs(answer["duration"] - file_len) <= TRUE_AUDIO_TOLERANCE)
+
+
+def _library_spelling(names: Iterable[str], file_path: str) -> Optional[str]:
+    """The library's own folder for an artist MusicBrainz knows by several
+    names (a Japanese composer under the Latin spelling of his name): the one
+    with the most songs, so the artist isn't split in two. None when the
+    library has none."""
+    from following import norm
+    wanted, root = {norm(n) for n in names if n} - {""}, _library_root_of(file_path)
+    if not wanted or not root or not os.path.isdir(root):
+        return None
+    folders = [e for e in os.scandir(root) if e.is_dir() and norm(e.name) in wanted]
+    songs = lambda e: sum(f.lower().endswith((".mp3", ".flac", ".m4a", ".opus", ".ogg"))
+                          for _, _, files in os.walk(e.path) for f in files)
+    return max(folders, key=songs).name if folders else None
+
+
+def _with_its_usual_name(title: str, tagged: str) -> str:
+    """A soundtrack cue released under its catalogue number ("AB_12") keeps
+    the name people know it by: "AB_12 (The Duel Theme)"."""
+    if not re.fullmatch(r"[A-Z]{1,4}[_-]?\d{1,4}", title or ""):
+        return title
+    usual = _clean_title(re.sub(r"^.*?\bOST\b[\s:|–-]*", "", tagged or "", flags=re.IGNORECASE)).strip()
+    return f"{title} ({usual})" if len(usual.split()) >= 2 and _title_core(title) not in _title_core(usual) else title
 
 
 def _sampled(known: dict, answer: dict, file_path: str) -> Optional[int]:
@@ -1155,6 +1190,9 @@ def run_fix_metadata(
             continue
         voted = [repair_fields(a) for a in voted if a]
         _enrich_from_deezer(voted[:3], audio_duration(fp))
+        for a in voted:
+            if a.get("artist_names"):
+                a["artist"] = _library_spelling(a["artist_names"], fp) or a["artist"]
         best = voted[0] if voted else None
         next_best = voted[1] if len(voted) > 1 else None
         # A service's answer can arrive as mojibake (a reply without a
@@ -1193,7 +1231,11 @@ def run_fix_metadata(
         # what is known (Shazam's "Sihl Zeez Zotp – Walk Man" for a file
         # tagged "TMG – Walk Man", ahead of an unrelated answer). A wrong tag
         # confirmed by one slice never outranks six that agree.
-        answers.sort(key=lambda a: (-(a.get("votes") or 1),
+        # A recording heard in the whole file comes before one or two slices
+        # naming something else, unless a service confirms the tags.
+        whole = [] if any(_confirms(known, a) for a in answers) else [
+            a for a in answers if _whole_recording(a, audio_duration(fp))]
+        answers.sort(key=lambda a: (0 if a in whole else 1, -(a.get("votes") or 1),
                                     0 if _confirms(known, a) else 1 if _supported(known, a, answers, names) else 2))
         # First: are the names right and only the audio wrong? A music-video
         # rip with its intro ("Walk Man", 184 s against the 166 s release), a
@@ -1222,6 +1264,14 @@ def run_fix_metadata(
             chosen, admin_reason = None, "fingerprinting confirms the current tags"
         elif _supported(known, chosen, answers, names):
             chosen_why = "fingerprint identifies the song"
+        elif chosen in whole and not (is_complete(known) and release_listing(
+                known["artist"], known["title"], audio_duration(fp)) is not None):
+            # An upload under the tagged names proves who uploaded the song,
+            # not who made it: "Some Channel – Show OST The Duel" is the
+            # composer's. Only a release under those names speaks for them.
+            chosen_why = "AcoustID matches the whole recording"
+            chosen = dict(chosen, title=_with_its_usual_name(chosen.get("title", ""), known["title"]))
+            answers[0] = chosen
         elif chosen.get("unconfirmed") and not known["artist"] and (
                 not known["title"] or _title_core(chosen.get("title", "")) in _title_core(known["title"])):
             # Someone put it in Fix Metadata and it has no artist: Genius's
@@ -1339,9 +1389,13 @@ def run_fix_metadata(
                         stats["fixed"] += 1
                         logger.info(f"  DONE {label}")
                         continue
-                    if art == "matches the release":
+                    if art == "matches the release" and (listing or any(_confirms(known, a) for a in answers)):
                         admin_reason = ("names, album and cover all match the release; "
                                         "what is wrong could not be found")
+                    elif art == "matches the release":
+                        # Only the upload it came from carries these names.
+                        admin_reason = ("its names are those of the video it was uploaded as; "
+                                        "no released recording was found to correct them from")
                     else:
                         admin_reason = ((admin_reason or "the names are confirmed")
                                         + "; the album holds and no release cover was found to compare")

@@ -60,14 +60,14 @@ ACOUSTID_LOOKUP_URL = 'https://api.acoustid.org/v2/lookup'
 
 def acoustid_match(file_path: str, timeout: float = 30) -> list:
     """AcoustID's matches for a file, best first: (score, recording id,
-    title, artist), as acoustid.match gives them, with ACOUSTID_USER_KEY sent
-    along when it is set."""
+    title, artist, how many people submitted it under that name), with
+    ACOUSTID_USER_KEY sent along when it is set."""
     import acoustid
     duration, fingerprint = acoustid.fingerprint_file(file_path)
     if isinstance(fingerprint, bytes):
         fingerprint = fingerprint.decode('ascii')
     params = {'format': 'json', 'client': ACOUSTID_API_KEY, 'duration': int(duration),
-              'fingerprint': fingerprint, 'meta': 'recordings'}
+              'fingerprint': fingerprint, 'meta': 'recordings sources'}
     if ACOUSTID_USER_KEY:
         params['user'] = ACOUSTID_USER_KEY
     response = requests.post(ACOUSTID_LOOKUP_URL, data=params, timeout=timeout)
@@ -75,7 +75,12 @@ def acoustid_match(file_path: str, timeout: float = 30) -> list:
         data = response.json()
     except ValueError:
         raise acoustid.WebServiceError(f"AcoustID answered HTTP {response.status_code} without JSON")
-    return list(acoustid.parse_lookup_result(data))
+    if data.get('status') != 'ok':
+        raise acoustid.WebServiceError(f"AcoustID: {(data.get('error') or {}).get('message') or data.get('status')}")
+    matches = [(float(result.get('score') or 0), rec['id'], rec.get('title'),
+                '; '.join(a.get('name', '') for a in rec.get('artists') or []), int(rec.get('sources') or 1))
+               for result in data.get('results') or [] for rec in result.get('recordings') or []]
+    return sorted(matches, key=lambda m: (-m[0], -m[4]))
 
 
 def _get_audio_duration(src_path: str) -> Optional[float]:
@@ -824,7 +829,7 @@ def _identify_with_acoustid(file_path: str) -> Optional[Dict[str, str]]:
             
         logger.debug(f"🔎 AcoustID: Got {len(results)} match(es) from fingerprint")
         
-        for idx, (score, rid, title, artists) in enumerate(results):
+        for idx, (score, rid, title, artists, sources) in enumerate(results):
             logger.debug(f"🔎 AcoustID: Match {idx + 1} - Score: {score:.2f}, Title: {title}, Artists: {artists}")
             try:
                 # Query MusicBrainz for recording/release metadata
@@ -832,17 +837,21 @@ def _identify_with_acoustid(file_path: str) -> Optional[Dict[str, str]]:
                 musicbrainzngs.set_useragent("musicai", "0.1")
                 rec = musicbrainzngs.get_recording_by_id(
                     rid, 
-                    includes=["artists", "releases"]
+                    includes=["artists", "releases", "aliases"]
                 )['recording']
                 logger.debug(f"🔎 AcoustID: Got MusicBrainz recording: {rec.get('title', '?')}")
 
                 # Try to get artist from MusicBrainz, fallback to AcoustID
-                artist_name = ''
+                artist_name, also_known_as = '', []
                 if rec.get('artist-credit'):
                     artist_list = []
                     for a in rec['artist-credit']:
                         if isinstance(a, dict):
-                            artist_list.append(a.get('name', ''))
+                            artist_list.append(a.get('name') or (a.get('artist') or {}).get('name', ''))
+                    if len(artist_list) == 1:
+                        act = rec['artist-credit'][0].get('artist') or {}
+                        also_known_as = [act.get('name'), act.get('sort-name')] \
+                            + [x.get('alias') for x in act.get('alias-list') or []]
                     artist_name = ' '.join(artist_list).strip()
                     logger.debug(f"🔎 AcoustID: Got artist from MusicBrainz: {artist_name}")
                 
@@ -879,6 +888,10 @@ def _identify_with_acoustid(file_path: str) -> Optional[Dict[str, str]]:
                     'album': album,
                     'release_id': release_id,
                     'cover_art_url': cover_art_url,
+                    'score': score,
+                    'sources': sources,
+                    'duration': round(int(rec.get('length') or 0) / 1000) or None,
+                    'artist_names': [n for n in also_known_as if n],
                 }
             except Exception as inner:
                 logger.debug(f"🔎 AcoustID: Error fetching MusicBrainz data for id {rid}: {inner}")
@@ -1277,7 +1290,7 @@ def identify_by_votes(file_path: str, slice_seconds: int = 20) -> "list[Dict[str
             groups[key]['album'] = a['album']
         if not groups[key].get('cover_art_url') and a.get('cover_art_url'):
             groups[key]['cover_art_url'] = a['cover_art_url']
-        for field in ('isrc', 'duration', 'deezer_id'):
+        for field in ('isrc', 'duration', 'deezer_id', 'score', 'sources', 'artist_names'):
             if not groups[key].get(field) and a.get(field):
                 groups[key][field] = a[field]
     ranked = sorted(groups.values(), key=lambda g: -g['votes'])

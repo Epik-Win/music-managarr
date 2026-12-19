@@ -133,18 +133,28 @@ def test_acoustid_lookups_send_the_users_key_when_set(monkeypatch):
     class WebServiceError(Exception):
         pass
 
-    fake = SimpleNamespace(fingerprint_file=lambda path: (212.4, b'AQADtE'), WebServiceError=WebServiceError,
-                           parse_lookup_result=lambda data: iter([(0.97, 'rec-1', 'A Song', 'An Artist')]
-                                                                 if data.get('status') == 'ok' else []))
+    fake = SimpleNamespace(fingerprint_file=lambda path: (212.4, b'AQADtE'), WebServiceError=WebServiceError)
+    few = {'id': 'rec-2', 'title': 'Upload', 'artists': [{'name': 'Some Channel'}], 'sources': 1}
+    many = {'id': 'rec-1', 'title': 'A Song', 'artists': [{'name': 'An Artist'}], 'sources': 7}
+    reply = {'status': 'ok', 'results': [{'score': 0.97, 'recordings': [few, many]}]}
     monkeypatch.setitem(sys.modules, 'acoustid', fake)
     monkeypatch.setattr(audio_id.requests, 'post', lambda url, data=None, timeout=None: sent.append((url, data))
-                        or SimpleNamespace(status_code=200, json=lambda: {'status': 'ok', 'results': []}))
+                        or SimpleNamespace(status_code=200, json=lambda: reply))
     monkeypatch.setattr(audio_id, 'ACOUSTID_API_KEY', 'app-key')
     monkeypatch.setattr(audio_id, 'ACOUSTID_USER_KEY', 'user-key')
-    assert audio_id.acoustid_match('/music/a.flac') == [(0.97, 'rec-1', 'A Song', 'An Artist')]
+    # The name most people submitted comes first.
+    assert audio_id.acoustid_match('/music/a.flac') == [(0.97, 'rec-1', 'A Song', 'An Artist', 7),
+                                                         (0.97, 'rec-2', 'Upload', 'Some Channel', 1)]
     url, params = sent[0]
     assert url.startswith('https://api.acoustid.org/') and params['user'] == 'user-key'
     assert params['client'] == 'app-key' and params['duration'] == 212 and params['fingerprint'] == 'AQADtE'
     monkeypatch.setattr(audio_id, 'ACOUSTID_USER_KEY', '')
     audio_id.acoustid_match('/music/a.flac')
     assert 'user' not in sent[1][1]
+    reply.clear()
+    reply.update(status='error', error={'message': 'invalid user API key'})
+    try:
+        audio_id.acoustid_match('/music/a.flac')
+        raise AssertionError('an error is not "no match"')
+    except WebServiceError as exc:
+        assert 'invalid user API key' in str(exc)

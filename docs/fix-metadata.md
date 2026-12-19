@@ -185,6 +185,17 @@ apply:
   artist's current name, the cover — but only for a recording proven to be
   the song. If everything matches, the admin is told so.
 
+**Heard whole.** Shazam and ACRCloud hear slices; AcoustID compares the whole
+file. When it matches a recording of the file's own length with a score of at
+least 0.8, under a name more than one person submitted, that recording is the
+song, whatever a slice suggests and even if a YouTube channel uploaded it
+under the tagged names: an upload proves who uploaded a song, not who made it.
+Only a service confirming the tags, or a release under the tagged names at that
+length, outweighs it. The artist is written the way the library already does
+(MusicBrainz lists a Japanese composer in Japanese; the library's folder may be
+in Latin letters), and a cue released under a catalogue number keeps its usual
+name in brackets: "AB_12 (The Duel Theme)".
+
 ## Artwork
 
 `artwork.ensure_artwork` runs on every fix. It embeds a folder cover in the
