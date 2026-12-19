@@ -3346,51 +3346,69 @@ class MusicAIAnalyzer:
                 if p.title.strip().casefold() in names and getattr(p, 'playlistType', 'audio') == 'audio'
                 and not getattr(p, 'smart', False)]
 
-    def _cycle_playlist(self, kind):
-        """The one cycle playlist of `kind` kept (under its current name, extra
-        copies deleted). Emptied rather than recreated, so a pin in Plexamp
-        keeps working."""
-        name = CYCLE_PLAYLISTS[kind]
+    def start_cycle_playlists(self):
+        """A new cycle: start counting the songs it downloads (they go in the
+        playlists at the end)."""
+        self.cycle_downloads = []
+        self.cycle_started_at = datetime.now()
+
+    def _listened_test(self):
+        """Whether this user has listened to a song (taste.listened_test)."""
+        import plex_auth
+        import taste
+        return taste.listened_test(PlexServer(PLEX_URL, plex_auth.admin_token()), PLEX_USERNAME or APP_USER_NAME,
+                                   os.environ.get("APP_IS_ADMIN_USER", "").lower() == "true")
+
+    def refresh_cycle_playlists(self, found=None):
+        """This user's cycle playlists, with the cycle's new songs ({kind:
+        tracks}). A song stays in its playlist until the user has listened to
+        it, however many cycles later; the ones they have listened to leave.
+        A playlist with nothing left is deleted."""
+        if not self.plex:
+            return
+        listened = self._listened_test()
+        for kind, name in CYCLE_PLAYLISTS.items():
+            try:
+                self._refresh_cycle_playlist(kind, name, (found or {}).get(kind) or [], listened)
+            except Exception as e:
+                logger.warning(f"Could not refresh '{name}': {e}")
+
+    def _refresh_cycle_playlist(self, kind, name, found, listened):
+        """One cycle playlist (refresh_cycle_playlists). Of several copies one
+        is kept, under the current name, with the others' waiting songs. Changed
+        rather than recreated, so a pin in Plexamp keeps working."""
         playlists = sorted(self._cycle_playlists(kind), key=lambda p: p.title.strip() != name)
+        contents = [list(p.items()) for p in playlists]
+        new_keys = {t.ratingKey for t in found}
+        waiting = {}
+        for item in (i for items in contents for i in items):
+            if item.ratingKey not in new_keys and not listened(item):
+                waiting.setdefault(item.ratingKey, item)
+        if not waiting and not found:
+            for playlist in playlists:
+                playlist.delete()
+                logger.info(f"🗑️  Deleted '{playlist.title}': every song in it was listened to, and no new ones came")
+            return
+        if not playlists:
+            self.plex.createPlaylist(name, items=found)
+            logger.info(f"✓ '{name}' made with this cycle's {len(found)} new song(s)")
+            return
+        playlist = playlists[0]
+        here = {item.ratingKey for item in contents[0]}
+        done = [item for item in contents[0] if item.ratingKey not in new_keys and item.ratingKey not in waiting]
+        added = [t for t in list(waiting.values()) + list(found) if t.ratingKey not in here]
+        if added:
+            playlist.addItems(added)
+        if done:
+            playlist.removeItems(done)
         for extra in playlists[1:]:
             extra.delete()
             logger.info(f"🗑️  Deleted a duplicate '{name}' playlist")
-        playlist = playlists[0] if playlists else None
-        if playlist is not None and playlist.title.strip() != name:
+        if playlist.title.strip() != name:
             logger.info(f"✏️  Renamed '{playlist.title}' to '{name}'")
             playlist.editTitle(name)
-        return playlist
-
-    def start_cycle_playlists(self):
-        """A new cycle: empty this user's cycle playlists and start counting
-        the songs the cycle downloads (they go in at the end)."""
-        self.cycle_downloads = []
-        self.cycle_started_at = datetime.now()
-        if not self.plex:
-            return
-        for kind, name in CYCLE_PLAYLISTS.items():
-            try:
-                playlist = self._cycle_playlist(kind)
-                if playlist is not None:
-                    items = playlist.items()
-                    if items:
-                        playlist.removeItems(items)
-                    logger.info(f"🧹 Emptied '{name}' ({len(items)} song(s) from the last cycle)")
-            except Exception as e:
-                logger.warning(f"Could not empty '{name}': {e}")
-
-    def remove_cycle_playlists(self, kinds=None):
-        """No new songs of a kind for this user this time (no cycle, or nothing
-        found): that playlist goes, so it never shows an older cycle's songs."""
-        if not self.plex:
-            return
-        for kind in kinds or CYCLE_PLAYLISTS:
-            try:
-                for playlist in self._cycle_playlists(kind):
-                    playlist.delete()
-                    logger.info(f"🗑️  Deleted '{playlist.title}': no new songs for it this cycle")
-            except Exception as e:
-                logger.warning(f"Could not delete '{CYCLE_PLAYLISTS[kind]}': {e}")
+        logger.info(f"✓ '{name}': {len(found)} new song(s), {len(waiting)} not listened to yet, "
+                    f"{len(done)} listened to and taken out")
 
     def _music_section_for_scans(self):
         """The music library as the server owner sees it: Plex refuses a
@@ -3435,15 +3453,14 @@ class MusicAIAnalyzer:
         return None
 
     def fill_cycle_playlists(self):
-        """Put the songs this cycle downloaded into the user's cycle playlists
-        (emptied when the cycle began), once Plex has scanned them: trending
-        songs in TRENDING_PLAYLIST, songs picked from their taste in
-        SIMILAR_PLAYLIST. A playlist with no songs this cycle is removed."""
+        """Put the songs this cycle downloaded into the user's cycle playlists,
+        once Plex has scanned them: trending songs in TRENDING_PLAYLIST, songs
+        picked from their taste in SIMILAR_PLAYLIST (refresh_cycle_playlists)."""
         if not self.plex:
             return
         if not self.cycle_downloads:
             logger.info("No new songs this cycle for the cycle playlists")
-            self.remove_cycle_playlists()
+            self.refresh_cycle_playlists()
             return
         try:
             section = self.plex.library.section(PLEX_MUSIC_SECTION)
@@ -3461,43 +3478,19 @@ class MusicAIAnalyzer:
         except Exception as e:
             logger.warning(f"Could not read this cycle's songs from Plex: {e}")
             return
+        found = {}
         for kind, name in CYCLE_PLAYLISTS.items():
-            downloads = [d for d in self.cycle_downloads if d.get('playlist') == kind]
-            try:
-                self._fill_cycle_playlist(kind, name, section, downloads, by_path)
-            except Exception as e:
-                logger.warning(f"Could not fill '{name}': {e}")
-
-    def _fill_cycle_playlist(self, kind, name, section, downloads, by_path):
-        found, seen, missing = [], set(), []
-        for download in downloads:
-            track = self._plex_track_for(section, download, by_path)
-            if track is None:
-                missing.append(f"{download.get('artist')} - {download.get('title')}")
-            elif track.ratingKey not in seen:
-                seen.add(track.ratingKey)
-                found.append(track)
-        if not found:
-            logger.info(f"No new songs for '{name}' this cycle" +
-                        (f" ({len(downloads)} download(s) not in Plex yet)" if downloads else ""))
-            self.remove_cycle_playlists([kind])
-            return
-        playlist = self._cycle_playlist(kind)
-        if playlist is None:
-            self.plex.createPlaylist(name, items=found)
-        else:
-            # Exactly this cycle's songs, even if emptying it at the start failed.
-            wanted = {t.ratingKey for t in found}
-            items = playlist.items()
-            stale = [item for item in items if item.ratingKey not in wanted]
-            if stale:
-                playlist.removeItems(stale)
-            have = {item.ratingKey for item in items}
-            new = [t for t in found if t.ratingKey not in have]
-            if new:
-                playlist.addItems(new)
-        logger.info(f"✓ '{name}' now holds this cycle's {len(found)} new song(s)"
-                    + (f"; not in Plex: {', '.join(missing[:5])}" if missing else ""))
+            tracks, missing = {}, []
+            for download in (d for d in self.cycle_downloads if d.get('playlist') == kind):
+                track = self._plex_track_for(section, download, by_path)
+                if track is None:
+                    missing.append(f"{download.get('artist')} - {download.get('title')}")
+                else:
+                    tracks.setdefault(track.ratingKey, track)
+            found[kind] = list(tracks.values())
+            if missing:
+                logger.info(f"Not in Plex yet, so not in '{name}': {', '.join(missing[:5])}")
+        self.refresh_cycle_playlists(found)
 
     def refresh_soon_to_go_playlist(self):
         """This user's "Soon to go" playlist holds exactly the songs on the
@@ -5181,7 +5174,7 @@ def _run_cycle(analyzer, run_once: bool):
     should_skip, reason = _should_skip_cycle(analyzed_tracks, preference_confidence)
     if should_skip:
         logger.info(f"Skipping download cycle for {APP_USER_NAME}: insufficient activity or confidence ({reason})")
-        analyzer.remove_cycle_playlists()
+        analyzer.refresh_cycle_playlists()
         _write_cycle_skip_file(reason)
         return 0 if run_once else None
 

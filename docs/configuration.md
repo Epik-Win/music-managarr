@@ -43,8 +43,8 @@ in `.env` (see `.env.example`); `docker-compose.example.yml` passes them in.
 | `FOLLOW_RELEASE_DAYS` / `FOLLOW_SONGS` | `60` / `5` | How recent a followed artist's release has to be, and how many of their recent songs MusicAI gets itself per cycle. |
 | `TASTE_GROUP_MIN_SONGS` / `TASTE_GROUP_MIN_SHARE` | `10` / `0.03` | Liked songs, and share of what a user likes, a kind of music needs to be one of their taste groups. |
 | `ENABLE_TIKTOK_TRENDING` | `false` | Include TikTok in trending discovery. |
-| `TRENDING_PLAYLIST_NAME` | `Trending Now for You` | Each user's playlist of their last cycle's trending songs (charts, popular playlists). A playlist titled "Trending Now" is renamed to it. |
-| `SIMILAR_PLAYLIST_NAME` | `You Might Like` | Each user's playlist of their last cycle's songs picked from their taste (songs like their loved ones, similar artists' top songs, album completion). Both are removed when the cycle is skipped or brings nothing for them. |
+| `TRENDING_PLAYLIST_NAME` | `Trending Now for You` | Each user's playlist of the cycles' trending songs (charts, popular playlists) they haven't listened to yet. A playlist titled "Trending Now" is renamed to it. |
+| `SIMILAR_PLAYLIST_NAME` | `You Might Like` | Each user's playlist of the cycles' songs picked from their taste (songs like their loved ones, similar artists' top songs, album completion) they haven't listened to yet. Both are deleted once nothing is left in them. |
 | `ALBUM_COMPLETION_SCORE` / `ALBUM_COMPLETION_MIN_LOVED` | `0.55` / `3` | Album completion only for albums a user clearly loves: this many of its songs scoring this much (or rated 4★+). |
 | `ALBUM_COMPLETION_MAX_ALBUMS` / `ALBUM_COMPLETION_MAX_TRACKS` | `2` / `30` | Albums completed per cycle (`0`: none); an album missing more songs than this is left alone. |
 | `LASTFM_SIMILARITY_THRESHOLD` | `0.85` | Minimum Last.fm match for similar tracks (only while a user's taste isn't known yet). |

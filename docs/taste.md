@@ -185,8 +185,15 @@ loved songs. It uses Plex's sonic analysis: each seed's sonic neighbours
 loved the seed is and how close they sound. At most three songs per artist;
 none by an artist the user rated low or keeps skipping. Artists disliked only
 because their songs were never played are in: this is where those songs get
-heard. The playlist is refilled in place (a pin keeps working) and removed for
-a user whose taste isn't known yet.
+heard.
+
+A song stays in the playlist until the user has listened to it: played,
+skipped or rated it, or left it early (a tracked listen, `listened_test`).
+Each day the songs listened to leave and new picks take their places, so a
+full playlist nobody has touched stays as it is. The songs still waiting count
+towards the three per artist. The playlist is changed in place (a pin keeps
+working) and deleted once nothing is left in it. A user whose taste isn't
+known yet gets no new picks.
 
 New songs get Plex's sonic analysis during Plex's nightly maintenance, so a
 song downloaded today can be picked from tomorrow on.

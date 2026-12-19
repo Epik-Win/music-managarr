@@ -20,7 +20,7 @@ Once a day it:
    Plex has split in two. It runs after step 2 so albums whose tags were just
    repaired are merged the same day.
 5. Deletes every song in the admin's "Delete" playlist (delete_playlist.py).
-6. Refills each user's "Picked for You" playlist: library songs they haven't
+6. Tops up each user's "Picked for You" playlist: library songs they haven't
    heard that sound like the ones they love (taste.py).
 7. Writes lyrics files for songs that have none (lyrics_files.py) and lines
    synced lyrics up with the singing (lyrics_sync.py).

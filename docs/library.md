@@ -88,8 +88,8 @@ scores are fresh:
    so a filling disk keeps only the probationary songs people play (at 55 GB
    free it is 0.30). It never goes above `GRADUATION_SCORE`. A younger song
    waits, so everyone has `PROBATION_DAYS` to listen to it (each user's
-   "Trending Now for You" and "You Might Like" playlists hold their last
-   cycle's new songs).
+   "Trending Now for You" and "You Might Like" playlists keep the new songs
+   until they have).
 3. **Disk space.** When free space is below `DISK_LOW_GB` (10), songs are
    deleted until `DISK_TARGET_GB` (20) is free, at most `DISK_DELETE_MAX`
    (250) per review, from any album, followed artists' included:

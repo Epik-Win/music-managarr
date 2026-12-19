@@ -27,8 +27,9 @@ cycle may run only once a month. Each run:
 4. reconciles albums with Lidarr: folds second copies of an album into
    Lidarr's version, removes duplicate songs and merges albums Plex split in
    two (`album_artist_merger.lidarr_reconcile`);
-5. refills every user's **Picked for You** playlist, on their own account:
-   library songs they haven't heard that sound like the ones they love
+5. tops up every user's **Picked for You** playlist, on their own account:
+   library songs they haven't heard that sound like the ones they love, in the
+   places of those they have listened to
    ([taste.md](taste.md)).
 
 Each job keeps its own last-run time in `DATA_DIR/fix_metadata_last_run_<key>.json`,

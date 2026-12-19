@@ -49,13 +49,14 @@ follows from that:
   only those trending (Billboard by genre, TikTok, Spotify) or popular
   playlist songs that fit them. How the user takes to each kind of pick
   (loved, played, never played, deleted) weighs its next picks. Every user
-  gets two playlists of their last cycle's new songs: "Trending Now for You"
-  (the chart and playlist songs) and "You Might Like" (the songs picked from
-  their taste, their followed artists' new ones, albums they love). A playlist is removed when that cycle
-  brought nothing for it.
+  gets two playlists of the new songs: "Trending Now for You" (the chart and
+  playlist songs) and "You Might Like" (the songs picked from their taste,
+  their followed artists' new ones, albums they love). **A song stays in its
+  playlist until they have listened to it**, however many cycles later.
 - **Picked for You.** Every day each user gets library songs they haven't
   heard yet that sound like the ones they love (Plex's sonic analysis), in a
-  playlist on their own account.
+  playlist on their own account. Songs they haven't listened to stay in it;
+  new picks take the place of the others.
 - **AI playlists.** `/ai_playlist` in Discord: describe a playlist in your
   own words and the local AI fills it from the library's own songs, on your
   Plex account (so it shows in Plexamp). See
@@ -169,13 +170,13 @@ interrupted night carries on with the users still due. A user's cycle:
    user's "Soon to go", "Trending Now for You" and "You Might Like"
    playlists are refreshed, and folders of one album under an artist ("21",
    "21 (Deluxe Edition)") are merged — never albums of different artists that
-   share a name. The two cycle playlists are emptied when a cycle starts;
-   at the end, the trending charts' and popular playlists' songs go in
-   "Trending Now for You", the similar tracks', new releases' and
-   album completion's in "You Might Like" (a user's own requests go in neither). Duplicate copies
-   are deleted, and a playlist the cycle brought nothing for — or every
-   playlist of a user whose cycle is skipped — is removed, so neither ever
-   shows an older cycle's songs.
+   share a name. The trending charts' and popular playlists' new songs go in
+   "Trending Now for You", the similar tracks', new releases' and album
+   completion's in "You Might Like" (a user's own requests go in neither).
+   Only songs the user has listened to (played, skipped or rated) leave the
+   two playlists; the others stay for as many cycles as it takes. A playlist
+   with nothing left is deleted, and so are duplicate copies, once the songs
+   still waiting in them are in the one kept.
 
 Each user's cycle writes its stage and its result to files of its own
 (`cycle_status.py`: `DATA_DIR/cycle_running_<user>.json`,

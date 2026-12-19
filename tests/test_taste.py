@@ -282,15 +282,55 @@ class TestRefreshForYou:
         assert [t.ratingKey for t in user.created[0].items()] == [10, 11] and not admin.created
         assert user.created[0].summary
 
-    def test_refilled_in_place_so_a_pin_keeps_working(self, plex):
+    def test_topped_up_in_place_so_a_pin_keeps_working(self, plex):
         old = _Playlist(taste.for_you_playlist_name(), [plex[2]])
         user = _Server(plex, [old])
         taste.refresh_for_you(_Server(plex), user, 'Music', 'u', is_admin=False)
-        assert not user.created and not old.deleted and [t.ratingKey for t in old.items()] == [10, 11]
+        assert not user.created and not old.deleted and [t.ratingKey for t in old.items()] == [11, 10]
+
+    def test_a_song_stays_until_it_is_listened_to(self, plex, monkeypatch):
+        monkeypatch.setattr(taste, 'FOR_YOU_SIZE', 3)
+        waiting = _track(20, 'Other', 'not near anything they love')
+        played, skipped = _track(21, 'Other', 'played', plays=1), _track(22, 'Other', 'skipped')
+        skipped.skipCount = 1
+        playlist = _Playlist(taste.for_you_playlist_name(), [waiting, played, skipped])
+        user = _Server(plex + [waiting, played, skipped], [playlist])
+        assert taste.refresh_for_you(_Server(plex), user, 'Music', 'u', is_admin=False) == 3
+        assert [t.ratingKey for t in playlist.items()] == [20, 10, 11]
+        monkeypatch.setattr(taste, 'FOR_YOU_SIZE', 2)               # full: nothing new until one is heard
+        assert taste.refresh_for_you(_Server(plex), user, 'Music', 'u', is_admin=False) == 3
+        assert [t.ratingKey for t in playlist.items()] == [20, 10, 11]
+
+    def test_waiting_songs_count_towards_their_artists_places(self, plex):
+        p = taste.build('u', [taste.song_from_plex(t) for t in plex + [_track(12, 'New', 'c')]], now=NOW)
+        near = lambda key: [('10', 0.05), ('11', 0.1)]
+        assert taste.picked_for_you(p, near, 5) == ['10', '11']
+        assert taste.picked_for_you(p, near, 5, kept=['10']) == ['11']
+        assert taste.picked_for_you(p, near, 0) == []
+        many = {str(k): taste.song_from_plex(_track(k, 'New', f'waiting {k}')) for k in (30, 31, 32)}
+        p.by_key.update(many)
+        assert taste.picked_for_you(p, near, 5, kept=list(many)) == []
+
+    def test_their_own_description_is_left_alone(self, plex):
+        playlist = _Playlist(taste.for_you_playlist_name(), [plex[1]])
+        playlist.summary = 'my mix'
+        taste.refresh_for_you(_Server(plex), _Server(plex, [playlist]), 'Music', 'u', is_admin=False)
+        assert playlist.summary == 'my mix'
+
+    def test_listened_to_is_played_skipped_rated_or_tracked(self, monkeypatch):
+        import listening
+        monkeypatch.setattr(taste, 'account_ids', lambda *a, **k: {1})
+        monkeypatch.setattr(listening, 'heard_by', lambda ids, names=(): {
+            '5': listening.Heard(partial=1, artist='A', title='left early'),
+            '99': listening.Heard(partial=1, artist='A', title='Re-added')})
+        listened = taste.listened_test(None, 'u', False)
+        assert listened(_track(1, 'A', 'x', plays=1)) and listened(_track(2, 'A', 'y', rating=4))
+        assert listened(_track(5, 'A', 'left early')) and listened(_track(6, 'A', 're-added'))
+        assert not listened(_track(7, 'A', 'never'))
 
     def test_a_user_whose_taste_is_unknown_has_none(self, plex, monkeypatch):
         monkeypatch.setattr(taste, 'MIN_LOVED', 5)
-        old = _Playlist(taste.for_you_playlist_name(), [plex[1]])
+        old = _Playlist(taste.for_you_playlist_name(), [plex[0]])
         user = _Server(plex, [old])
         assert taste.refresh_for_you(_Server(plex), user, 'Music', 'u', is_admin=False) == 0
         assert old.deleted and not user.created

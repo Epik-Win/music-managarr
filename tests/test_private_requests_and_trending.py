@@ -1,10 +1,12 @@
 """Song requests stay between the bot and the requester; each user has one
-trending playlist, emptied every cycle and filled with that cycle's songs."""
+trending playlist, where the cycles' songs stay until they listen to them."""
 import asyncio
 import sys
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
@@ -120,6 +122,7 @@ def _analyzer(playlists, tracks):
                                     createPlaylist=lambda title, items: created.append((title, items)))
     analyzer.cycle_downloads, analyzer.cycle_started_at = [], None
     analyzer._wait_for_plex_scan = lambda section, timeout=900: None
+    analyzer._listened_test = lambda: lambda track: track.viewCount > 0
     analyzer._music_section_for_scans = lambda: SimpleNamespace(update=lambda: None, reload=lambda: None,
                                                                refreshing=False)
     return analyzer, created
@@ -147,33 +150,66 @@ class _Playlist:
         self._items += list(items)
 
 
-def _track(key, path):
-    return SimpleNamespace(ratingKey=key, title=str(key), media=[SimpleNamespace(parts=[SimpleNamespace(file=path)])])
+def _track(key, path, plays=0):
+    return SimpleNamespace(ratingKey=key, title=str(key), viewCount=plays, media=[SimpleNamespace(parts=[SimpleNamespace(file=path)])])
 
 
 def _download(path, playlist):
     return {'file_path': path, 'artist': 'A', 'title': 'a', 'playlist': playlist}
 
 
-def test_trending_and_taste_picks_go_in_their_own_playlists(monkeypatch):
+@pytest.fixture
+def paths_as_they_are(monkeypatch):
     import app
     monkeypatch.setattr(app, 'convert_host_path_to_container_path', lambda p: p)
-    old = _track(1, '/music/albums/Old/Old/old.mp3')
+
+
+def _keys(playlist):
+    return [t.ratingKey for t in playlist.items()]
+
+
+def test_trending_and_taste_picks_go_in_their_own_playlists(paths_as_they_are):
+    played = _track(1, '/music/albums/Old/Old/old.mp3', plays=1)
     hit, similar = _track(2, '/music/albums/A/A/a.mp3'), _track(3, '/music/albums/B/B/b.mp3')
-    trending, liked = _Playlist([old]), _Playlist([old], title='You Might Like')
-    analyzer, created = _analyzer([trending, liked], [hit, similar, old])
+    trending, liked = _Playlist([played]), _Playlist([played], title='You Might Like')
+    analyzer, created = _analyzer([trending, liked], [hit, similar, played])
     analyzer.start_cycle_playlists()
-    assert trending.items() == [] and liked.items() == [] and isinstance(analyzer.cycle_started_at, datetime)
+    assert isinstance(analyzer.cycle_started_at, datetime)
     analyzer.cycle_downloads = [_download('/music/albums/A/A/a.mp3', 'trending'),
                                 _download('/music/albums/B/B/b.mp3', 'similar')]
     analyzer.fill_cycle_playlists()
-    assert [t.ratingKey for t in trending.items()] == [2] and [t.ratingKey for t in liked.items()] == [3]
+    assert _keys(trending) == [2] and _keys(liked) == [3]
     assert created == []
 
 
-def test_a_first_cycle_creates_both_playlists(monkeypatch):
-    import app
-    monkeypatch.setattr(app, 'convert_host_path_to_container_path', lambda p: p)
+def test_a_song_stays_until_it_is_listened_to(paths_as_they_are):
+    waiting, played = _track(1, '/music/albums/O/O/1.mp3'), _track(2, '/music/albums/O/O/2.mp3', plays=1)
+    new = _track(3, '/music/albums/A/A/a.mp3')
+    liked = _Playlist([waiting, played], title='You Might Like')
+    analyzer, created = _analyzer([liked], [waiting, played, new])
+    analyzer.start_cycle_playlists()
+    assert _keys(liked) == [1, 2]                                # nothing leaves while the cycle runs
+    analyzer.cycle_downloads = [_download('/music/albums/A/A/a.mp3', 'similar')]
+    analyzer.fill_cycle_playlists()
+    assert _keys(liked) == [1, 3]
+    analyzer.start_cycle_playlists()
+    analyzer.fill_cycle_playlists()                              # a cycle that brought nothing
+    assert _keys(liked) == [1, 3] and not liked.deleted
+    waiting.viewCount = new.viewCount = 1
+    analyzer.refresh_cycle_playlists()                           # a skipped cycle, everything listened to
+    assert liked.deleted and created == []
+
+
+def test_a_new_song_goes_in_even_when_it_was_played_already(paths_as_they_are):
+    new = _track(3, '/music/albums/A/A/a.mp3', plays=1)          # played while the cycle still ran
+    liked = _Playlist([], title='You Might Like')
+    analyzer, _ = _analyzer([liked], [new])
+    analyzer.cycle_downloads = [_download('/music/albums/A/A/a.mp3', 'similar')]
+    analyzer.fill_cycle_playlists()
+    assert _keys(liked) == [3] and not liked.deleted
+
+
+def test_a_first_cycle_creates_both_playlists(paths_as_they_are):
     hit, similar = _track(7, '/music/albums/A/A/a.mp3'), _track(8, '/music/albums/B/B/b.mp3')
     analyzer, created = _analyzer([], [hit, similar])
     analyzer.start_cycle_playlists()
@@ -183,35 +219,25 @@ def test_a_first_cycle_creates_both_playlists(monkeypatch):
     assert created == [('Trending Now for You', [hit]), ('You Might Like', [similar])]
 
 
-def test_the_old_trending_now_is_renamed_not_recreated(monkeypatch):
-    import app
-    monkeypatch.setattr(app, 'convert_host_path_to_container_path', lambda p: p)
+def test_a_playlist_under_an_alias_is_renamed_not_recreated(paths_as_they_are):
     pinned = _Playlist([_track(1, '/music/albums/Old/Old/old.mp3')], title='Trending Now')
     analyzer, created = _analyzer([pinned], [])
-    analyzer.start_cycle_playlists()
-    assert pinned.title == 'Trending Now for You' and pinned.items() == [] and not pinned.deleted
+    analyzer.refresh_cycle_playlists()
+    assert pinned.title == 'Trending Now for You' and _keys(pinned) == [1] and not pinned.deleted
 
 
-def test_duplicate_playlists_are_deleted_and_one_is_kept(monkeypatch):
-    import app
-    monkeypatch.setattr(app, 'convert_host_path_to_container_path', lambda p: p)
-    old = _track(1, '/music/albums/Old/Old/old.mp3')
-    kept, copy, earlier = _Playlist([old]), _Playlist([old], title='trending now for you '), _Playlist([old], title='Trending Now')
-    other = _Playlist([old], title='Trending Hip-Hop')          # a playlist of the user's own
-    analyzer, created = _analyzer([earlier, copy, kept, other], [])
-    analyzer.start_cycle_playlists()
-    survivors = [p for p in (kept, copy, earlier) if not p.deleted]
-    assert len(survivors) == 1 and survivors[0].title.strip().casefold() == 'trending now for you'
-    assert not other.deleted
+def test_of_several_copies_one_is_kept_with_the_others_waiting_songs(paths_as_they_are):
+    song = lambda key, plays=0: _track(key, f'/music/albums/O/O/{key}.mp3', plays)
+    kept, copy = _Playlist([song(1)]), _Playlist([song(1), song(2)], title='trending now for you ')
+    alias = _Playlist([song(3), song(4, plays=2)], title='Trending Now')
+    other = _Playlist([song(5)], title='Trending Hip-Hop')       # a playlist of the user's own
+    analyzer, created = _analyzer([alias, copy, kept, other], [])
+    analyzer.refresh_cycle_playlists()
+    assert copy.deleted and alias.deleted and not kept.deleted and not other.deleted
+    assert sorted(_keys(kept)) == [1, 2, 3] and created == []
 
 
-def test_no_songs_of_a_kind_or_no_cycle_removes_its_playlist(monkeypatch):
-    import app
-    monkeypatch.setattr(app, 'convert_host_path_to_container_path', lambda p: p)
-    trending, liked = _Playlist([_track(1, '/x.mp3')]), _Playlist([_track(1, '/x.mp3')], title='You Might Like')
-    analyzer, created = _analyzer([trending, liked], [])
-    analyzer.remove_cycle_playlists()                            # a skipped cycle
-    assert trending.deleted and liked.deleted
+def test_a_playlist_with_nothing_left_is_deleted(paths_as_they_are):
     hit = _track(2, '/music/albums/A/A/a.mp3')
     trending, liked = _Playlist([]), _Playlist([], title='You Might Like')
     analyzer, created = _analyzer([trending, liked], [hit])
@@ -221,24 +247,11 @@ def test_no_songs_of_a_kind_or_no_cycle_removes_its_playlist(monkeypatch):
     assert not trending.deleted and liked.deleted and created == []
 
 
-def test_requests_and_untagged_downloads_go_in_neither(monkeypatch):
-    import app
-    monkeypatch.setattr(app, 'convert_host_path_to_container_path', lambda p: p)
+def test_requests_and_untagged_downloads_go_in_neither(paths_as_they_are):
     analyzer, created = _analyzer([], [_track(9, '/music/albums/R/R/r.mp3')])
     analyzer.cycle_downloads = [_download('/music/albums/R/R/r.mp3', None)]
     analyzer.fill_cycle_playlists()
     assert created == []
-
-
-def test_a_playlist_ends_with_exactly_this_cycles_songs(monkeypatch):
-    import app
-    monkeypatch.setattr(app, 'convert_host_path_to_container_path', lambda p: p)
-    old, new = _track(1, '/music/albums/Old/Old/old.mp3'), _track(2, '/music/albums/A/A/a.mp3')
-    playlist = _Playlist([old], title='You Might Like')          # emptying it at the start failed
-    analyzer, created = _analyzer([playlist], [new, old])
-    analyzer.cycle_downloads = [_download('/music/albums/A/A/a.mp3', 'similar')]
-    analyzer.fill_cycle_playlists()
-    assert [t.ratingKey for t in playlist.items()] == [2] and not playlist.deleted
 
 
 def test_the_admin_is_added_to_every_new_request_thread(tmp_path, monkeypatch):

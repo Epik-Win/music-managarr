@@ -409,7 +409,7 @@ def test_main_cycle_once_exits_immediately_for_skipped_user(monkeypatch):
         def analyze_all_tracks(self):
             return []
 
-        def remove_cycle_playlists(self, kinds=None):
+        def refresh_cycle_playlists(self, found=None):
             removed.append(True)
 
         def calculate_preference_confidence(self, analyzed_tracks):
@@ -425,7 +425,7 @@ def test_main_cycle_once_exits_immediately_for_skipped_user(monkeypatch):
 
     result = app.main(run_once=True)
     assert result == 0
-    assert removed == [True]                 # no cycle: no stale cycle playlists
+    assert removed == [True]                 # no cycle: the songs listened to still leave the playlists
 
 
 def test_get_user_environment_uses_plex_name_for_app_user_label():

@@ -81,6 +81,8 @@ UNHEARD_ARTIST = 0.6              # an artist whose songs here the user hasn't p
 PICK_GRACE_DAYS = 14              # a pick is judged once the user has had this long to hear it
 FOR_YOU_SIZE = max(5, int(_env_float('FOR_YOU_SIZE', 50)))
 FOR_YOU_PER_ARTIST = 3
+FOR_YOU_SUMMARY = ("Songs here you haven't heard yet that sound like the ones you love. "
+                   "Each stays until you listen to it; new picks take its place every day.")
 DISLIKED_RATING, LIKED_RATING = 2, 6           # Plex ratings: 1★ and 3★
 UNPLAYED_ARTIST_SONGS, UNPLAYED_ARTIST_DAYS = 5, 30
 
@@ -1234,14 +1236,40 @@ def source_weights(db_path: str, p: Profile, now: Optional[float] = None) -> Dic
 
 # -- Picked for You -----------------------------------------------------------------------
 
+def listened_test(admin_server, user: str, is_admin: bool) -> Callable[[object], bool]:
+    """Whether this user has listened to a song: a function of a Plex track read
+    through their own connection. Played, skipped or rated counts, and so does a
+    tracked listen (listening.py): Plex counts no play for a song left early. A
+    song Plex re-added under a new key is recognised by artist and title.
+
+    A playlist MusicAI fills keeps a song until this is true."""
+    import listening
+    try:
+        tracked = listening.heard_by(account_ids(admin_server, user, is_admin), names=[user])
+    except Exception as exc:
+        logger.warning(f"Tracked listens of {user} not read: {exc}")
+        tracked = {}
+    names = {song_key(h.artist, h.title) for h in tracked.values() if h.artist and h.title}
+
+    def listened(track) -> bool:
+        song = song_from_plex(track)
+        return bool(song and (song.plays or song.skips or song.rating or song.key in tracked
+                              or song_key(song.artist, song.title) in names))
+    return listened
+
+
 def picked_for_you(p: Profile, neighbours: Callable[[str], List[Tuple[str, float]]],
-                   size: int = FOR_YOU_SIZE) -> List[str]:
+                   size: int = FOR_YOU_SIZE, kept: Sequence[str] = ()) -> List[str]:
     """Plex keys of library songs this user has never played, rated or skipped
     that sound most like their loved songs: each seed's sonic neighbours
     (`neighbours(key)` → [(Plex key, distance)]) count by how loved the seed is
     and how close they are. Best first, at most FOR_YOU_PER_ARTIST per artist,
     none by an artist they rated low or skip. Artists disliked only for songs
-    never played are in: this is where those songs get heard."""
+    never played are in: this is where those songs get heard. `kept`, the songs
+    still waiting in the playlist, count towards the artists' places and aren't
+    picked again."""
+    if size <= 0:
+        return []
     score: Dict[str, float] = defaultdict(float)
     for seed in p.seeds:
         weight = max(0.0, p.songs.get(seed.key, 0.0))
@@ -1253,7 +1281,9 @@ def picked_for_you(p: Profile, neighbours: Callable[[str], List[Tuple[str, float
             if (ak in p.disliked and ak not in p.passed_over) or p.artists.get(ak, 0.0) < 0:
                 continue
             score[key] += weight * max(0.0, 1 - distance / SONIC_DISTANCE)
-    chosen, per_artist, seen = [], Counter(), set()
+    waiting = [p.by_key[k] for k in kept if k in p.by_key]
+    chosen, per_artist = [], Counter(artist_key(s.artist) for s in waiting)
+    seen = {song_key(s.artist, s.title) for s in waiting}
     for key in sorted(score, key=lambda k: -score[k]):
         song = p.by_key[key]
         ak, identity = artist_key(song.artist), song_key(song.artist, song.title)
@@ -1275,10 +1305,12 @@ def song_neighbours(server, limit: int = 40) -> Callable[[str], List[Tuple[str, 
 
 def refresh_for_you(admin_server, server, section_name: str, user: str, is_admin: bool,
                     now: Optional[float] = None) -> int:
-    """Rebuild one user's "Picked for You" playlist on their own account
+    """Top up one user's "Picked for You" playlist on their own account
     (`server`, their connection): library songs they have never played that
-    sound like their loved ones (picked_for_you). Users whose taste isn't known
-    well enough have none. Returns the number of songs in it."""
+    sound like their loved ones (picked_for_you). The songs they have listened
+    to leave it, the others stay, and new picks take the free places. Users
+    whose taste isn't known well enough get no new picks. Returns the number of
+    songs in it."""
     name = for_you_playlist_name()
     section = server.library.section(section_name)
     tracks = {str(t.ratingKey): t for t in section.searchTracks()}
@@ -1287,35 +1319,48 @@ def refresh_for_you(admin_server, server, section_name: str, user: str, is_admin
                   now=now, artists=False, user_server=server, user_section=section)
     playlists = [pl for pl in server.playlists() if pl.title.strip() == name
                  and getattr(pl, 'playlistType', 'audio') == 'audio' and not getattr(pl, 'smart', False)]
-    items = []
+    listened = listened_test(admin_server, user, is_admin)
+    current = [list(pl.items()) for pl in playlists]
+    done = [item for item in (current[0] if current else []) if listened(item)]
+    waiting = list(dict.fromkeys(str(i.ratingKey) for items in current for i in items if not listened(i)))
+    picks = []
     if p.ready():
-        items = [tracks[k] for k in picked_for_you(p, song_neighbours(admin_server)) if k in tracks]
-    if not items:
+        picks = [k for k in picked_for_you(p, song_neighbours(admin_server), FOR_YOU_SIZE - len(waiting), waiting)
+                 if k in tracks and k not in waiting]
+    if not waiting and not picks:
         for playlist in playlists:
             playlist.delete()
         logger.info(f"🎯 {user}: no '{name}' playlist" +
                     ("" if p.ready() else f" (fewer than {MIN_LOVED} songs they like so far)"))
         return 0
-    for extra in playlists[1:]:
-        extra.delete()
-    playlist = playlists[0] if playlists else None
-    if playlist is None:
-        playlist = server.createPlaylist(name, items=items)
-        try:
-            playlist.editSummary("Songs here you haven't heard yet that sound like the ones you love. "
-                                 "New picks every day.")
-        except Exception as exc:
-            logger.debug(f"Could not describe '{name}': {exc}")
+    if not playlists:
+        playlist = server.createPlaylist(name, items=[tracks[k] for k in picks])
     else:
-        # Emptied and refilled rather than recreated, so a pin keeps working.
-        current = playlist.items()
-        if [str(i.ratingKey) for i in current] != [str(t.ratingKey) for t in items]:
-            if current:
-                playlist.removeItems(current)
-                playlist.reload()
-            playlist.addItems(items)
-    logger.info(f"🎯 {user}: '{name}' holds {len(items)} song(s) they haven't heard, picked by sound")
-    return len(items)
+        # Changed rather than recreated, so a pin in Plexamp keeps working.
+        playlist = playlists[0]
+        here = {str(i.ratingKey) for i in current[0]}
+        new = [tracks[k] for k in waiting + picks if k not in here and k in tracks]
+        if new:
+            playlist.addItems(new)
+        if done:
+            playlist.removeItems(done)
+        for extra in playlists[1:]:
+            extra.delete()
+    _describe_for_you(playlist)
+    logger.info(f"🎯 {user}: '{name}' holds {len(waiting) + len(picks)} song(s) they haven't heard: "
+                f"{len(waiting)} still waiting, {len(picks)} new, picked by sound; {len(done)} listened to and taken out")
+    return len(waiting) + len(picks)
+
+
+def _describe_for_you(playlist) -> None:
+    """The playlist's description, unless its owner wrote their own."""
+    now = str(getattr(playlist, 'summary', '') or '')
+    if now == FOR_YOU_SUMMARY or (now and not now.startswith(FOR_YOU_SUMMARY.split('.')[0])):
+        return
+    try:
+        playlist.editSummary(FOR_YOU_SUMMARY)
+    except Exception as exc:
+        logger.debug(f"Could not describe '{getattr(playlist, 'title', '')}': {exc}")
 
 
 def save_summary(p: Profile, folder: str) -> None:
