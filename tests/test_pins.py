@@ -258,6 +258,33 @@ def test_access_plex_did_not_take_back_is_tried_again_and_never_used(plex, tmp_p
     assert 'bens-token' not in (tmp_path / 'pins_access.json').read_text()
 
 
+def test_somebody_elses_access_plex_did_not_take_back_is_said_so(plex):
+    plex.token, plex.username, plex.confirms = 'cais-token', 'cai', False
+    assert pins.finish_sign_in(pins.start_sign_in(), 'ben') == 'other, not given back'
+
+
+def test_access_withdrawn_during_another_sign_out_is_not_lost(plex, monkeypatch):
+    with pins._editing('pins_access.json') as data:
+        data.update({'_returned': ['first'], 'ben': {'token': 'bens-token', 'uuid': 'u-1'}})
+    sign_out = pins.requests.delete
+
+    def delete(url, headers=None, timeout=None):
+        with pins._editing('pins_access.json') as data:            # ben presses "stop" at this moment
+            if data.pop('ben', None):
+                data['_returned'].append('bens-token')
+        return sign_out(url, headers=headers, timeout=timeout)
+    monkeypatch.setattr(pins.requests, 'delete', delete)
+    assert pins.give_back() is False
+    assert pins.give_back() is True and plex.given_back == ['first', 'bens-token']
+
+
+def test_the_owner_keeps_their_pins_when_the_mapping_vanishes_midway(home, monkeypatch):
+    home.lists['ann'] = [item('album', 10, 'Quiet Harbor', 'Sora Vale', 'plex://album/q')]
+    pins.sync(LIBRARY, SERVER, now=1000)
+    monkeypatch.setattr(pins, 'is_owner', lambda user: False)
+    assert pins.sync(LIBRARY, SERVER, now=2000)['gone'] == 0 and pins.references()[0] == {'10'}
+
+
 def test_leave_taken_back_while_the_list_was_read_is_respected(home, monkeypatch):
     home.lists['ben'] = [item('album', 10, 'Quiet Harbor', 'Sora Vale', 'plex://album/q')]
     pins.sync(LIBRARY, SERVER, now=1000)

@@ -895,7 +895,9 @@ async def on_ready():
         if not follow_playlists.is_running():
             follow_playlists.start()
         import pins
-        if pins.ENABLED and not pinned_music.is_running():
+        if not pins.ENABLED:
+            await asyncio.to_thread(pins.give_back)        # access withdrawn before pins were switched off
+        elif not pinned_music.is_running():
             pinned_music.change_interval(minutes=pins.CHECK_MINUTES)
             pinned_music.start()
     except Exception as _e:
@@ -3414,7 +3416,10 @@ async def _wait_for_pins_access(interaction: discord.Interaction, sign_in: dict,
             break
     text = {'allowed': "✅ Thank you. Your pinned albums and artists are read from now on; `/pins` shows how far they are.",
             'other': "That was another Plex account than the one you listen with here, so nothing was kept. "
-                     "Use `/pins` again and sign in with your own."}.get(
+                     "Use `/pins` again and sign in with your own.",
+            'other, not given back': "That was another Plex account than the one you listen with here. It isn't used, but "
+                                     "Plex didn't confirm that the access is gone yet; it is tried again by itself. To be "
+                                     "sure now, remove **MusicAI pins** in that account under *Authorized Devices*."}.get(
         outcome, "The sign-in ran out. Use `/pins` again whenever you like.")
     try:
         await interaction.edit_original_response(content=text, view=None)

@@ -154,7 +154,8 @@ def start_sign_in() -> dict:
 
 def finish_sign_in(sign_in: dict, plex_user: str) -> str:
     """'waiting' until somebody signed in, then 'allowed'; 'other' when it was
-    another account than this listener's, whose access is given back at once."""
+    another account than this listener's, whose access is given back at once
+    ('other, not given back' while Plex hasn't confirmed that)."""
     answer = requests.get(f"{PLEX}/pins/{sign_in['id']}", params={'code': sign_in['code']}, headers=_headers(), timeout=20)
     if answer.status_code == 404:
         return 'expired'
@@ -167,8 +168,7 @@ def finish_sign_in(sign_in: dict, plex_user: str) -> str:
     if users.plex_user_named(plex_user, [theirs]) is None:
         with _editing('pins_access.json') as data:
             data.setdefault('_returned', []).append(token)
-        give_back()
-        return 'other'
+        return 'other' if give_back() else 'other, not given back'
     with _editing('pins_access.json') as data:
         data[plex_user] = {'token': token, 'uuid': person['uuid'], 'since': time.time()}
     return 'allowed'
@@ -178,18 +178,18 @@ def give_back() -> bool:
     """Sign out of every access that was withdrawn; True once Plex confirmed
     them all. One it didn't confirm is kept for the next try and used for
     nothing else."""
-    left = []
+    gone = set()
     for token in _load('pins_access.json').get('_returned', []):
         try:
             answer = requests.delete(f'{PLEX}/users/signout', headers=_headers(token), timeout=20)
             if answer.status_code != 401:              # 401: it is no access any more
                 answer.raise_for_status()
+            gone.add(token)
         except requests.RequestException as exc:
             logger.warning(f"Plex access not given back yet: {type(exc).__name__}")
-            left.append(token)
-    with _editing('pins_access.json') as data:
-        data['_returned'] = left
-    return not left
+    with _editing('pins_access.json') as data:         # one withdrawn meanwhile stays on the list
+        data['_returned'] = [t for t in data.get('_returned', []) if t not in gone]
+        return not data['_returned']
 
 
 def forget(plex_user: str) -> bool:
@@ -350,12 +350,13 @@ def sync(section, server: str, lidarr_for: Callable[[str], Optional[object]] = l
     music library through the owner's connection, `server` its id."""
     now = now or time.time()
     result = {'new': 0, 'gone': 0}
+    if _load('pins_access.json').get('_returned'):
+        give_back()
     names = everyone()
     if not names:                                              # the user mapping can't be read
         logger.warning("📌 Nobody in the user mapping: the pins stay as they are")
         return result
-    if _load('pins_access.json').get('_returned'):
-        give_back()
+    owner = names[0]                                           # settled once: the mapping may change meanwhile
     for user in names:
         try:
             access = access_of(user)
@@ -364,7 +365,7 @@ def sync(section, server: str, lidarr_for: Callable[[str], Optional[object]] = l
             logger.warning(f"Pins of one listener not read: {type(exc).__name__}")
             access, items = True, None
         with editing() as data:
-            if not is_owner(user) and not may_read(user):      # never allowed, or taken back just now
+            if user != owner and not may_read(user):           # never allowed, or taken back just now
                 result['gone'] += bool(data.pop(user, None))
                 continue
             if access is None:
