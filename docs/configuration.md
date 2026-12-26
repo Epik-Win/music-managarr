@@ -39,8 +39,6 @@ in `.env` (see `.env.example`); `docker-compose.example.yml` passes them in.
 | `PREFERENCE_CONFIDENCE_THRESHOLD` | `0.95` | Taste confidence a user needs before automatic downloads. |
 | `MIN_TRACKS_FOR_CONFIDENCE` | `50` | Played or rated tracks needed for a confidence value. |
 | `SCORE_THRESHOLD` | `0.3` | Score from which a track counts as liked (taste model, confidence). |
-| `TOP_ARTISTS_PER_GROUP` | `1` | Favourite artists followed per taste group of a user, for their recent releases ([lidarr.md](lidarr.md#following-recent-releases-only)). |
-| `FOLLOW_RELEASE_DAYS` / `FOLLOW_SONGS` | `60` / `5` | How recent a followed artist's release has to be, and how many of their recent songs MusicAI gets itself per cycle. |
 | `TASTE_GROUP_MIN_SONGS` / `TASTE_GROUP_MIN_SHARE` | `10` / `0.03` | Liked songs, and share of what a user likes, a kind of music needs to be one of their taste groups. |
 | `ENABLE_TIKTOK_TRENDING` | `false` | Include TikTok in trending discovery. |
 | `TRENDING_PLAYLIST_NAME` | `Trending Now for You` | Each user's playlist of the cycles' trending songs (charts, popular playlists) they haven't listened to yet. A playlist titled "Trending Now" is renamed to it. |
@@ -64,6 +62,11 @@ See [taste.md](taste.md).
 | `TASTE_SEEDS` | `25` | Loved songs the picks start from. |
 | `TASTE_MIN_FIT` | `0.35` | Score (0–1) a candidate needs to be downloaded. |
 | `TASTE_PICKS_PER_ARTIST` | `2` | Songs per artist a cycle picks at most, across all sources. |
+| `ENABLE_PINS` | `true` | Complete pinned albums and download pinned artists' catalogues ([pins.md](pins.md)). |
+| `PINS_CHECK_MINUTES` | `15` | How often everybody's pins are read. |
+| `PINNED_ARTIST_SONGS` | `500` | Songs of a pinned artist MusicAI itself gets at most. |
+| `PINS_LIDARR_HOURS` | `24` | Head start Lidarr has with a pinned artist. |
+| `PINS_MIN_FREE_GB` | `50` | Pinned music waits while less than this is free. |
 | `FOLLOW_PLAYLIST_CHECK_HOURS` | `12` | How often each followed Spotify playlist is read again for new songs. |
 | `ENABLE_ARE_YOU_SURE` | `true` | A listener's "Are You Sure?" playlist of songs their stars and listening disagree on ([taste.md](taste.md#are-you-sure)). |
 | `ARE_YOU_SURE_MIN_PLAYS` / `ARE_YOU_SURE_MIN_DAYS` / `ARE_YOU_SURE_SHARE` | `8` / `3` / `0.8` | A song is doubtful with this many tracked plays since its rating, on this many days, this share of them contradicting it. |

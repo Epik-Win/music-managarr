@@ -33,6 +33,7 @@ of their cycles and by the daily pass. It reads:
 | How much of it they hear | A song they usually leave before the end (tracked listens) is liked up to 40 % less than one they hear through. |
 | On repeat | Played again within a day: +0.1 each time, up to +0.2. |
 | The album's and the artist's ratings | For an unrated song, their own rating of its album: 1★ −0.5, 2★ −0.25, 4★ +0.15, 5★ +0.25; of its artist half that. Plex's critic scores of albums and songs (the same for everyone) are never used. |
+| Pinned in Plexamp | A pinned album or artist they haven't rated counts as one they rated 5★ ([pins.md](pins.md)). |
 | Their own playlists | A song they keep in one is loved (at least 0.5). |
 | Asked for | Loved (at least 0.5): they sought it out. Every song they asked for over Discord counts — songs, and each song of a playlist or album request — found by the file it was downloaded to, else by name. It holds while they haven't skipped the song more often than they played it. |
 | From a Spotify playlist they follow | Liked as a 4★ song (`FOLLOWED_LIKING`, 0.55) while they don't skip it more than they play it |
@@ -49,8 +50,7 @@ Two values are kept per song. For picking what comes next, recent plays
 count most. For whether a song deserves its place in the library, every play
 counts in full (a song finished months ago is no dislike): that one is
 stored in each user's `track_scores` (`liking`, `heard`, and `score`, the
-liking or 0), which the library review, album completion and the top
-artists read ([library.md](library.md)).
+liking or 0), which the library review and album completion read ([library.md](library.md)).
 
 ### The listening tracker
 
@@ -69,12 +69,7 @@ a play still going when MusicAI stops is not recorded.
 **How much they like each artist** comes from that artist's songs: the loved
 ones add, the disliked ones take off half as much. An artist with many loved
 songs and a few rated low is still a favourite. **Favourites** are ordered
-by that and by how much they were played lately. The first
-`TOP_ARTISTS_PER_GROUP` (1) of each taste group, or of all their music when no
-group is known, is the artist MusicAI follows for the user: only for what they
-release now ([lidarr.md](lidarr.md#following-recent-releases-only)). A
-favourite that is no artist (a channel, a soundtrack label) leaves the place
-to the next. The list is redone in each download cycle.
+by that and by how much they were played lately.
 
 ### Taste groups
 
@@ -99,8 +94,7 @@ group gets:
   as the biggest group's do in theirs;
 - its share of every list of **picks**: one place each first, the rest in
   proportion to the shares, the groups taking turns. A group with too few
-  candidates leaves its places to the others;
-- its **followed artist** (`TOP_ARTISTS_PER_GROUP`), whose new songs it gets.
+  candidates leaves its places to the others.
 
 A user whose songs fall in no group is read as one taste: one set of seeds
 and one ranking.
@@ -156,7 +150,6 @@ every source has picks to be judged by.
 | Trending charts | `CHART_PICKS` taken in turn from every chart (each song once, two per artist), the artists they already like first | The `CHART_PICKS` that fit best, shared by the taste groups (a song's group is its artist's, else the one the chart is named after); none if none fit |
 | Popular playlists | `CHART_PICKS` taken in turn from every playlist, the same way | The same as the charts |
 | Songs for "You Might Like" | Last.fm songs similar to the last songs played | `TASTE_PICKS` songs: like the seeds, and top songs of similar artists, shared by the taste groups |
-| New releases | The recent songs of the artist they played most lately | The recent songs of the favourite artist of each taste group, `FOLLOW_SONGS` each at most |
 | Album completion | The missing songs of albums they love | The same |
 
 ## Learning from what was picked
@@ -175,7 +168,7 @@ it counts for its source:
 A source's weight is `0.5 + (sum + 1) / (count + 2)`: 1.0 with nothing to
 judge, up to 1.5 for a source whose picks are loved, down to 0.5 for one
 whose picks go unheard or get deleted. The sources are similar songs, song and
-artist radios, similar artists, trending, popular playlists, new releases and
+artist radios, similar artists, trending, popular playlists and
 album completion.
 
 ## Picked for You

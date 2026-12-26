@@ -169,11 +169,3 @@ def no_similar_song_services(monkeypatch):
     monkeypatch.setattr(similar_sources.SimilarSongs, 'song_radio', lambda self, artist, title, limit=0: [])
     monkeypatch.setattr(similar_sources.SimilarSongs, 'artist_radio', lambda self, artist, limit=0: [])
     monkeypatch.setattr(similar_sources.SimilarSongs, 'related_artists', lambda self, name, limit=0: [])
-
-
-@pytest.fixture(autouse=True)
-def no_followed_artist_lookups(monkeypatch):
-    """Who a favourite artist is gets looked up on Deezer; tests must not
-    reach it. Nothing is known then, so no favourite is passed over."""
-    import app
-    monkeypatch.setattr(app.MusicAIAnalyzer, '_deezer_artist', lambda self, name: (None, False))

@@ -542,7 +542,7 @@ async def try_immediate_download(plex_user: str, artist: str, title: str, album:
             
             except Exception as e:
                 logger.warning(f"⚠️ Download error: {e}", exc_info=True)
-                return False, "queue", None
+                return False, "queue", {'success': False, 'error': str(e)}
         
         finally:
             # Always release the lock
@@ -894,6 +894,10 @@ async def on_ready():
             keep_request_threads.start()
         if not follow_playlists.is_running():
             follow_playlists.start()
+        import pins
+        if pins.ENABLED and not pinned_music.is_running():
+            pinned_music.change_interval(minutes=pins.CHECK_MINUTES)
+            pinned_music.start()
     except Exception as _e:
         logger.warning(f"Could not start ARL check task: {_e}")
 
@@ -1692,6 +1696,8 @@ def _build_playlist_guide_embed() -> discord.Embed:
         "🔗 **A song or a playlist:** paste its link here (Spotify, YouTube, TikTok, Instagram or Shazam).",
         "🤖 **A playlist from a description:** type `/ai_playlist`. Here it's for everyone; "
         "in your own thread it's just for you.",
+        "📌 **A whole album, or everything by an artist:** pin it in Plexamp (⋯ → **Pin to Home**). "
+        "Type `/pins` once to switch this on.",
         "🛠️ **Wrong title, artist or cover?** Add the song to your **Fix Metadata** playlist.",
     ]
     note = os.environ.get('DISCORD_GUIDE_NOTE', '').strip()
@@ -3249,7 +3255,7 @@ async def _follow_once() -> None:
             ok, mode, result = await try_immediate_download(
                 plex_user, song['artist'], song['title'], song.get('album') or '', None, 'spotify_followed',
                 request_context=playlist_track_context('spotify', song))
-            if mode in ('queue', 'lock_timeout'):
+            if not ok and result is None:       # nothing was tried: the downloader is taken
                 break
             file = result.get('file_path') if isinstance(result, dict) else ''
             followed_playlists.settled(user_id, pid, key, bool(ok or mode == 'existing'), file or '')
@@ -3270,6 +3276,182 @@ async def _follow_once() -> None:
 @tasks.loop(minutes=15)
 async def follow_playlists() -> None:
     await _follow_once()
+
+
+# -- pinned albums and artists (pins.py) -------------------------------------------
+
+_pins_running = False
+_pins_wanted = asyncio.Event()                  # somebody just let their pins be read
+
+
+def _pins_sync() -> None:
+    """Read everybody's pins, work out what they lack, and have Lidarr monitor
+    the pinned artists alone."""
+    import pins
+    from lidarr_artists import LidarrArtists
+    from lidarr_catalog import lidarr_for_user
+    import plex_auth
+    from plexapi.server import PlexServer
+    order, clients = pins.everyone(), {}
+
+    def lidarr_for(user: str):
+        instance = lidarr_for_user(order.index(user) if user in order else 0)
+        if instance is None:
+            return None
+        return clients.setdefault(instance, LidarrArtists(*instance))
+
+    server = PlexServer(os.environ['PLEX_URL'], plex_auth.admin_token(), timeout=120)
+    section = server.library.section(music_section_name())
+    result = pins.sync(section, server.machineIdentifier, lidarr_for, os.environ.get('LIDARR_ROOT_FOLDER', '/music/albums'))
+    pins.keep_lidarr_to_pins(lidarr_for, changed=bool(result['new'] or result['gone']))
+
+
+async def _pins_once() -> None:
+    """Look at the pins, then download the songs they lack one at a time, until
+    a download cycle needs the downloader, Deezer's sign-in has expired or the
+    disk is nearly full (the next run goes on). The pins are read again along
+    the way: a long catalogue stops when its artist is unpinned."""
+    global _pins_running
+    import pins
+    if _pins_running:
+        return
+    _pins_running = True
+    libraries, tried = set(), set()
+    try:
+        await asyncio.to_thread(_pins_sync)
+        read = time.monotonic()
+        while True:
+            if CYCLE_RUNNING or _any_cycle_running_file() or os.path.exists(_ARL_STALE_FLAG):
+                break
+            if _pins_wanted.is_set() or time.monotonic() - read >= pins.CHECK_MINUTES * 60:
+                _pins_wanted.clear()
+                await asyncio.to_thread(_pins_sync)
+                read = time.monotonic()
+            found = pins.next_song(skip=tried)
+            if found is None:
+                break
+            plex_user, pin_id, key, song = found
+            if not pins.room_left(get_user_albums_dir(plex_user) or os.environ.get('ALBUM_DIR') or '/music'):
+                logger.warning(f"📌 Less than {pins.MIN_FREE_GB} GB free: pinned music waits")
+                break
+            ok, mode, result = await try_immediate_download(
+                plex_user, song['artist'], song['title'], song.get('album') or '', None, 'pinned',
+                request_context=playlist_track_context('pinned', song))
+            if not ok and result is None:       # nothing was tried: the downloader is taken
+                break
+            tried.add((plex_user, pin_id, key))
+            pins.settled(plex_user, pin_id, key, bool(ok or mode == 'existing'))
+            libraries.add(plex_user)
+    except Exception as exc:
+        logger.warning(f"Pinned music not brought up to date: {exc}")
+    finally:
+        _pins_running = False
+    for plex_user in libraries:
+        await refresh_plex_library(plex_user)
+
+
+@tasks.loop(minutes=15)
+async def pinned_music() -> None:
+    await _pins_once()
+
+
+def _pins_embed(plex_user: str) -> discord.Embed:
+    """What a listener has pinned, and how far it is."""
+    import pins
+    lines = []
+    for p in pins.summary(plex_user):
+        if not p['looked']:
+            state = 'being looked at'
+        elif p['note']:
+            state = p['note']
+        elif p['lidarr']:
+            state = f"{p['here']} songs here, Lidarr is getting the rest"
+        elif p['to_get']:
+            state = f"{p['here'] + p['got']} songs here, {p['to_get']} to go"
+        else:
+            state = 'complete' if not p['failed'] else f"{p['here'] + p['got']} songs here"
+        lines.append(f"{'💿' if p['type'] == 'album' else '🎤'} **{p['name']}** · {state}"
+                     + (f", {p['failed']} not found" if p['failed'] else ''))
+    embed = discord.Embed(title="📌 Your pins", color=discord.Color.green(), description=(
+        "\n".join(lines) or "No album or artist is pinned. Open one in Plexamp, tap ⋯ and choose **Pin to Home**.")[:4000])
+    embed.set_footer(text="A pinned album is completed, a pinned artist's whole catalogue is downloaded. "
+                          "Unpinning stops it; the songs already here stay.")
+    return embed
+
+
+class _PinsAccess(discord.ui.View):
+    """Under the pins of a listener who allowed them to be read: the way back."""
+
+    def __init__(self, plex_user: str):
+        super().__init__(timeout=600)
+        self.plex_user = plex_user
+
+    @discord.ui.button(label="Stop reading my pins", style=discord.ButtonStyle.secondary)
+    async def stop(self, interaction: discord.Interaction, _button: discord.ui.Button):
+        import pins
+        await interaction.response.defer(ephemeral=True)
+        await asyncio.to_thread(pins.forget, self.plex_user)
+        logger.info("📌 A listener no longer lets their pins be read")
+        await interaction.edit_original_response(
+            content="Done: MusicAI gave its access back to Plex and forgot your pins. `/pins` allows it again.",
+            embed=None, view=None)
+
+
+async def _wait_for_pins_access(interaction: discord.Interaction, sign_in: dict, plex_user: str) -> None:
+    """After the sign-in link: tell the listener how it went."""
+    import pins
+    outcome, until = 'expired', time.monotonic() + 600
+    while time.monotonic() < until:
+        await asyncio.sleep(4)
+        try:
+            outcome = await asyncio.to_thread(pins.finish_sign_in, sign_in, plex_user)
+        except Exception as exc:
+            logger.debug(f"Plex sign-in not checked: {type(exc).__name__}")
+            continue
+        if outcome != 'waiting':
+            break
+    text = {'allowed': "✅ Thank you. Your pinned albums and artists are read from now on; `/pins` shows how far they are.",
+            'other': "That was another Plex account than the one you listen with here, so nothing was kept. "
+                     "Use `/pins` again and sign in with your own."}.get(
+        outcome, "The sign-in ran out. Use `/pins` again whenever you like.")
+    try:
+        await interaction.edit_original_response(content=text, view=None)
+    except Exception as exc:
+        logger.debug(f"Could not say how the sign-in went: {exc}")
+    if outcome == 'allowed':
+        logger.info("📌 A listener lets their pins be read")
+        _pins_wanted.set()
+        await _pins_once()
+
+
+@bot.tree.command(name="pins", description="The albums and artists you pinned in Plexamp, and how far their downloads are")
+async def pins_command(interaction: discord.Interaction):
+    import pins
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    plex_user = DISCORD_TO_PLEX_MAPPING.get(interaction.user.name.lower())
+    if not plex_user or not pins.ENABLED:
+        await interaction.followup.send("❌ Your Discord account isn't set up in the music system; please ask the admin."
+                                        if not plex_user else "Pinned music is switched off here.", ephemeral=True)
+        return
+    owner = pins.is_owner(plex_user)
+    if owner or pins.may_read(plex_user):
+        await interaction.followup.send(embed=_pins_embed(plex_user), ephemeral=True,
+                                        **({} if owner else {'view': _PinsAccess(plex_user)}))
+        return
+    try:
+        sign_in = await asyncio.to_thread(pins.start_sign_in)
+    except Exception as exc:
+        logger.warning(f"Plex gave no sign-in: {type(exc).__name__}")
+        await interaction.followup.send("Plex isn't answering. Try again in a moment.", ephemeral=True)
+        return
+    view = discord.ui.View()
+    view.add_item(discord.ui.Button(label="Sign in with Plex", url=sign_in['address']))
+    await interaction.followup.send(
+        "**Pin an album in Plexamp and it gets completed; pin an artist and their whole catalogue is downloaded.**\n"
+        "Your pins are in your own Plex account, so this works once you allow it: sign in with Plex below, one time.\n"
+        "-# Plex has no smaller permission than your whole account. MusicAI only ever reads your pins with it, never "
+        "sees your password, and `/pins` has a button that gives the access back.", view=view, ephemeral=True)
+    asyncio.create_task(_wait_for_pins_access(interaction, sign_in, plex_user))
 
 
 _AIPL_DELETE = "aipl:delete"

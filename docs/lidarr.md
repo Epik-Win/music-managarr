@@ -2,8 +2,8 @@
 
 Lidarr is optional, but with it MusicAI's library is organized and upgraded
 the way Lidarr does it. MusicAI uses one Lidarr instance (the first one
-configured) as the owner of the library, plus, per user, the instance that
-follows that user's top artists.
+configured) as the owner of the library, plus, per user, the instance their
+pinned artists are monitored in.
 
 ## What MusicAI uses Lidarr for
 
@@ -13,7 +13,7 @@ follows that user's top artists.
 | **Filing** | A song Lidarr knows (its album and track on Lidarr's selected release) is filed with Lidarr's folder, file naming, album and track titles and track number, then Lidarr is asked to rescan the folder so it takes the file as its own. A later upgrade replaces the file instead of adding a copy. A file Lidarr already owns is never moved by MusicAI. | `fix_metadata._file_away`, `_lidarr_place` |
 | **Duplicate albums** | A second copy of an album ("K-12 Xijpl" next to Lidarr's "K12 Xijpl") is folded into Lidarr's folder, renamed Lidarr's way. Duplicate songs keep Lidarr's copy; an unfinished, unmonitored album that only repeats a fuller one goes. | `album_artist_merger.lidarr_reconcile`, `song_dedup.py` |
 | **Metadata** | The daily repair asks Lidarr for an unknown album first (an official, non-compilation release), before any fingerprinting. | `metadata_repair.py` |
-| **Followed artists** | The favourite artist of each of a user's taste groups ([taste.md](taste.md)) is monitored for recent and new releases only ([below](#following-recent-releases-only)) — one Lidarr serves every user. Every other artist is kept unmonitored, and the root folder's monitoring defaults are held at *None*. | `following.py`, `app.sync_top_artists_to_lidarr`, `enforce_top_artist_monitoring` |
+| **Pinned artists** | An artist somebody pins in Plexamp ([pins.md](pins.md)) is monitored with everything they released and release ([below](#pinned-artists)). Every other artist is kept unmonitored, and the root folder's monitoring defaults are held at *None*. | `lidarr_artists.py`, `pins.py` |
 | **Album requests** (optional) | With `LIDARR_USE_AS_DOWNLOADER=true`, album requests go to Lidarr (it searches and downloads the whole album) instead of song by song. A Discord playlist that is really one album is handed to Lidarr either way. Album completion fetches only the missing songs, so it never goes through Lidarr. | `downloader.LidarrClient` |
 | **Deletion safety** | When the library review deletes a song Lidarr has, Lidarr deletes it and its album is unmonitored, so Lidarr doesn't download it again. Being in an album Lidarr monitors protects no song. Nothing is deleted while Lidarr can't be asked. | `library_review.py`, `LidarrCatalog.forget_track_file` |
 
@@ -22,13 +22,10 @@ that artist's files in its root folder, and "monitored" means "download
 everything this artist releases". With the whole library in Lidarr's root,
 the default monitoring would start downloading the discography of every
 artist in it. So an artist MusicAI adds to fetch one album is added
-unmonitored, and only the followed artists are monitored.
+unmonitored, and only pinned artists are monitored. Lidarr adds artists by
+itself, so this is checked again every six hours.
 
-### Following: recent releases only
-
-MusicAI follows `TOP_ARTISTS_PER_GROUP` (1) artist per taste group and user,
-for what they release now; a back catalogue would fill the disk with songs
-nobody asked for (`following.py`).
+### Pinned artists
 
 - **Finding the artist.** Lidarr's search knows only an artist's main
   MusicBrainz name, and takes any namesake. MusicAI finds the artist on Deezer
@@ -36,23 +33,23 @@ nobody asked for (`following.py`).
   to that Deezer page, whatever their name there; without such a link, the one
   of that name or alias who recorded one of the songs. Lidarr is given their
   MusicBrainz id. An artist whose files Lidarr already has is that artist.
-- **Artists MusicBrainz doesn't have.** Lidarr can't follow them until
+- **Artists MusicBrainz doesn't have.** Lidarr can't monitor them until
   someone adds them there. MusicAI doesn't: MusicBrainz wants its edits
   checked by a person, or made by a bot its team has approved. A release can
   be added by hand from its Deezer page with
-  [Harmony](https://harmony.pulsewidth.org.uk).
-- **What Lidarr wants.** Followed artists get a metadata profile of their
-  own, "MusicAI followed" (albums, EPs and singles; made on first use), as
-  the usual studio-albums-only profile hides singles. Releases of the last
-  `FOLLOW_RELEASE_DAYS` (60) days are monitored and searched for, new ones as
-  they come; everything older is unmonitored.
+  [Harmony](https://harmony.pulsewidth.org.uk). MusicAI gets their songs
+  itself.
+- **What Lidarr wants.** Pinned artists get a metadata profile of their own,
+  "MusicAI pinned" (albums, EPs and singles; made on first use), as the usual
+  studio-albums-only profile hides singles. All their releases are monitored,
+  and those missing songs are searched for once; new ones follow as they come.
+  An artist with more than 150 releases (a classical composer) is left to
+  MusicAI.
 - **What Lidarr can't get.** Singles are rarely on torrent or Usenet
-  indexers, and some artists aren't in MusicBrainz. Each cycle MusicAI gets
-  the followed artists' recent songs missing from the library itself, found
-  on Deezer, `FOLLOW_SONGS` (5) per artist at most, on probation like any
-  pick. Reissues, live, sped-up and instrumental versions are left out.
+  indexers. What is still missing after `PINS_LIDARR_HOURS` (24) MusicAI gets
+  itself.
 
-An artist nobody follows any more is unmonitored; their songs stay as long as
+An artist nobody pins any more is unmonitored; their songs stay as long as
 people like them.
 
 ## Setting up Lidarr
@@ -130,18 +127,15 @@ people like them.
 | `LIDARR_PATH_MAP` | — | `lidarr_prefix=musicai_prefix` when Lidarr sees the library under another path. |
 | `LIDARR_ROOT_FOLDER` | `/music/albums` | Root folder for artists MusicAI adds. |
 | `LIDARR_QUALITY_PROFILE_ID`, `LIDARR_METADATA_PROFILE_ID` | `1` | Profiles for artists MusicAI adds. |
-| `TOP_ARTISTS_PER_GROUP` | `1` | Artists followed per taste group of a user. |
-| `FOLLOW_RELEASE_DAYS` | `60` | How recent a followed artist's release has to be. |
-| `FOLLOW_SONGS` | `5` | Recent songs per followed artist MusicAI gets itself in a cycle; `0` leaves it to Lidarr. |
+| `PINS_LIDARR_HOURS` | `24` | How long Lidarr has with a pinned artist before MusicAI gets the missing songs itself. |
 | `LIDARR_USE_AS_DOWNLOADER` | `false` | Hand album requests to Lidarr. |
 | `LIDARR_USE_AS_METADATA` | `false` | Count Lidarr's album names as a metadata source for downloads. |
 | `MERGER_DRY_RUN` | — | `true`: the daily album reconcile only reports. |
 
-**Several users.** One Lidarr follows every user's artists: user *N*
-(in the order of the user mapping, admin first) uses entry *N* of
-`LIDARR_URLS` when there is one, and the first instance otherwise. A user
-with five taste groups has five followed artists. When an artist drops out of one user's list it stays
-monitored as long as another user on the same instance still follows it.
+**Several users.** One Lidarr serves everybody: user *N* (in the order of the
+user mapping, admin first) uses entry *N* of `LIDARR_URLS` when there is one,
+and the first instance otherwise. An artist stays monitored as long as
+somebody on the same instance has them pinned.
 The library itself always belongs to the first entry.
 
 ## Checking it
@@ -164,5 +158,5 @@ without moving files, then rescanned.
 ## When Lidarr is down
 
 MusicAI keeps working without it: songs are filed in MusicAI's own layout,
-the album reconcile is skipped, and followed artists' recent songs still come
-from Deezer. The library review deletes nothing until Lidarr answers again.
+the album reconcile is skipped, and a newly pinned artist is looked at again
+once it answers. The library review deletes nothing until Lidarr answers again.

@@ -224,8 +224,7 @@ class LidarrClient:
             'artistName': artist_info.get('artistName') or artist_info.get('name'),
             'foreignArtistId': artist_info.get('foreignArtistId') or artist_info.get('artistId'),
             # Added only so one album can be searched for. Monitoring is
-            # reserved for the users' top artists (see
-            # enforce_top_artist_monitoring), so nothing else is followed.
+            # reserved for the artists somebody pinned (lidarr_artists).
             'monitored': False,
             'monitorNewItems': 'none',
             'rootFolderPath': os.environ.get('LIDARR_ROOT_FOLDER', '/music/albums'),

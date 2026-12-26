@@ -25,8 +25,7 @@ A group the user likes at least TASTE_GROUP_MIN_SONGS songs of, making at
 least TASTE_GROUP_MIN_SHARE of what they like, is one of their groups. Each
 group gets its own seeds, its own similar artists and its own share of every
 cycle's picks, in proportion to how much the user likes it and at least one
-place each, so the biggest group can't take every place. The artists Lidarr
-follows for the user are the TOP_ARTISTS_PER_GROUP favourites of each group.
+place each, so the biggest group can't take every place.
 
 Every candidate a cycle finds on its own (similar songs, similar artists,
 trending charts, popular playlists) is scored against the profile (`fit`):
@@ -71,7 +70,6 @@ FAVOURITES_READ = 40              # favourite artists whose Plex metadata is rea
 FAVOURITES_PER_GROUP = 10         # ... and of each taste group
 GROUP_MIN_SONGS = max(1, int(_env_float('TASTE_GROUP_MIN_SONGS', 10)))
 GROUP_MIN_SHARE = _env_float('TASTE_GROUP_MIN_SHARE', 0.03)
-TOP_ARTISTS_PER_GROUP = max(1, int(_env_float('TOP_ARTISTS_PER_GROUP', 1)))
 SONIC_GROUP_LOOKUPS = 300         # liked songs without genres placed by sound, at most
 MIN_FIT = _env_float('TASTE_MIN_FIT', 0.35)
 PICKS_PER_ARTIST = max(1, int(_env_float('TASTE_PICKS_PER_ARTIST', 2)))
@@ -92,9 +90,7 @@ SIMILAR_ARTIST = 'similar_artist'       # Plex's similar artists of the favourit
 TRENDING = 'trending'
 POPULAR_PLAYLIST = 'popular_playlist'
 ALBUM_COMPLETION = 'album_completion'
-NEW_RELEASE = 'new_release'             # a followed artist's recent song (following.py)
-SOURCES = (SIMILAR_SONG, SONG_RADIO, ARTIST_RADIO, SIMILAR_ARTIST, TRENDING, POPULAR_PLAYLIST, ALBUM_COMPLETION,
-           NEW_RELEASE)
+SOURCES = (SIMILAR_SONG, SONG_RADIO, ARTIST_RADIO, SIMILAR_ARTIST, TRENDING, POPULAR_PLAYLIST, ALBUM_COMPLETION)
 LOOKUP_SOURCES = {'lastfm_similar': SIMILAR_SONG, 'ytmusic_radio': SONG_RADIO, 'deezer_artist_radio': ARTIST_RADIO}
 
 # (group, words of a genre that put a song in it). A genre such as "Pop/Rock"
@@ -249,6 +245,7 @@ REQUESTED_LIKING = LOVED          # a song the user asked for: they sought it ou
 FOLLOWED_LIKING = 0.55           # a song of a playlist the user follows: taken as rated 4★
 DISMISSED_LIKING = 0.3           # less for a song of an AI playlist the user deleted
 RATED_FAIR_LIKING = 0.3           # a song rated 3★
+PINNED_RATING = 10.0              # an album or artist the user pinned and hasn't rated: as if rated 5★ (pins.py)
 
 
 @dataclass
@@ -432,7 +429,7 @@ class Profile:
         return (self.artist_group.get(ak) or self.similar_group.get(ak)
                 or group_of_genres([_list_of(cand).replace('From popular playlist:', '')]))
 
-    def top_artists(self, per_group: int = TOP_ARTISTS_PER_GROUP) -> Dict[str, List[str]]:
+    def top_artists(self, per_group: int = 3) -> Dict[str, List[str]]:
         """Each of the user's groups' favourite artists (artist_keys), best
         first: the ones they like, the ones played lately first."""
         out: Dict[str, List[str]] = {}
@@ -904,6 +901,12 @@ def from_plex(user: str, songs: Sequence[Song], admin_server, section, is_admin:
     listens = listening.heard_by(ids, names=[user])
     kept = own_playlist_songs(user_server) if user_server is not None else set()
     rated_artists = artist_ratings(user_section) if user_section is not None else {}
+    import pins
+    pinned_albums, pinned_artists = pins.references(user)
+    for s in songs:
+        if s.album_ref in pinned_albums and not s.album_rating:
+            s.album_rating = PINNED_RATING
+    rated_artists = {**{ref: PINNED_RATING for ref in pinned_artists}, **rated_artists}
     asked = requested_songs(user)
     import ai_playlist_memory
     dismissed = ai_playlist_memory.dismissed_songs(user)
@@ -913,7 +916,7 @@ def from_plex(user: str, songs: Sequence[Song], admin_server, section, is_admin:
     logger.info(f"🎧 {user}: {len(events)} play(s) in Plex's history over {HISTORY_DAYS} days "
                 f"(account(s) {sorted(ids)}), {sum(h.plays for h in listens.values())} tracked listen(s) of "
                 f"{len(listens)} song(s), {len(kept)} song(s) in their own playlists, {len(rated_artists)} rated "
-                f"artist(s), {len(asked)} request(s), {len(dismissed)} song(s) of AI playlists they deleted, "
+                f"or pinned artist(s), {len(asked)} request(s), {len(dismissed)} song(s) of AI playlists they deleted, "
                 f"{len(followed)} song(s) of playlists they follow")
     p = build(user, songs, events, now=now, artist_info=plex_artist_info(admin_server) if artists else None,
               listens=listens, kept=kept, requested=asked, artist_ratings=rated_artists,

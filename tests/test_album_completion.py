@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 import app
+import discography
 
 
 class _Deezer:
@@ -46,18 +47,18 @@ def deezer(monkeypatch):
 class TestTrackList:
     def test_the_standard_edition_of_the_same_album_is_taken(self, deezer):
         here = ['Warc Weqhv Be UP', 'I Reckon', 'The Wuec']
-        assert app._deezer_album_tracklist('Wavo Reinqa', "Wavo Reinqa’s Paev & Gogaub", here) == STANDARD
+        assert discography.album_tracklist('Wavo Reinqa', "Wavo Reinqa’s Paev & Gogaub", here) == STANDARD
         assert all('/album/9/' not in c for c in deezer.calls)                  # another artist's release
 
     def test_a_release_without_the_songs_here_is_not_the_album(self, deezer):
-        assert app._deezer_album_tracklist('Wavo Reinqa', "Wavo Reinqa’s Paev & Gogaub",
+        assert discography.album_tracklist('Wavo Reinqa', "Wavo Reinqa’s Paev & Gogaub",
                                            ['Something Else', 'Another One', 'The Wuec']) == []
 
     def test_edition_words_after_the_title_are_the_same_album(self):
-        assert app._same_album_title('TIDE. COLLECTORS EDITION.', 'TIDE.')
-        assert app._same_album_title('Urutipiw Abeit (20th Anniversary Deluxe Edition)', 'Urutipiw Abeit')
-        assert not app._same_album_title('Nein & Badaim II: The Klaip Iwafewug Fej Album, Pt. 1', 'Nein & Badaim')
-        assert not app._same_album_title('Urutipiw Abeit - The Original Broadway Cast Recording', 'Urutipiw Abeit')
+        assert discography.same_album_title('TIDE. COLLECTORS EDITION.', 'TIDE.')
+        assert discography.same_album_title('Urutipiw Abeit (20th Anniversary Deluxe Edition)', 'Urutipiw Abeit')
+        assert not discography.same_album_title('Nein & Badaim II: The Klaip Iwafewug Fej Album, Pt. 1', 'Nein & Badaim')
+        assert not discography.same_album_title('Urutipiw Abeit - The Original Broadway Cast Recording', 'Urutipiw Abeit')
 
 
 def _scores(tmp_path, rows):

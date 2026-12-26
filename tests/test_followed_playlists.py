@@ -108,6 +108,18 @@ def test_a_busy_downloader_stops_the_run_without_counting_a_failure(bot, monkeyp
     assert all(s['tries'] == 0 for *_rest, s in fp.waiting()) and len(fp.waiting()) == 2
 
 
+def test_a_song_that_cannot_be_found_does_not_hold_up_the_next(bot, monkeypatch):
+    fp.follow(7, 'ann', 70, LINK, 'Road Trip', SONGS)
+    asked = []
+
+    async def download(plex_user, artist, title, *a, **k):
+        asked.append(title)
+        return False, 'queue', {'success': False, 'error': 'not found'}
+    monkeypatch.setattr(bot.module, 'try_immediate_download', download)
+    asyncio.run(bot.module._follow_once())
+    assert asked == ['Harbor', 'Lantern'] and all(s['tries'] == 1 for *_rest, s in fp.waiting())
+
+
 def test_a_playlist_due_again_is_read_for_new_songs(bot, monkeypatch):
     fp.follow(7, 'ann', 70, LINK, 'Road Trip', SONGS)
     monkeypatch.setattr(fp, 'CHECK_HOURS', 0)

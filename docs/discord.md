@@ -31,7 +31,7 @@ The channel keeps two bot messages pinned at its bottom:
   ([downloads.md](downloads.md#deezer-login-arl)). Every user has a line:
   running (with its stage and the songs so far), waiting for their turn
   tonight, finished (the new songs, by source: requests, your taste,
-  trending, new releases, popular playlists, album completion), stopped on an
+  trending, popular playlists, album completion), stopped on an
   error, or skipped (and why), and what the last nightly check said about
   them (a cycle tonight, or not yet and why: "12 of 40 plays since the last
   cycle", "no plays in the last 3 days"). Then the library (songs, on
@@ -167,6 +167,7 @@ bot says so privately.
 | `/request link:<url>` | Request a song, album or playlist (handled in your thread). |
 | `/library_status` | How many songs the library has, how many are on probation and soon to go, and your recent requests. |
 | `/ai_playlist description:<words> [songs]` | A playlist made from your description ("calm piano for studying", "2000s hip hop road trip", "Christmas"), so it shows in Plex and Plexamp. **In your own thread** it is yours alone; **in the requests channel**, where everyone sees it, it is made for everyone: chosen from what all the users like most, saved on every user's account and posted in the channel, where only you or the admin can delete it (from the channel and everyone's Plex). Only songs the library has, and no copy holds songs its owner rated 1★; asking again with the same words replaces it. See [AI playlists](#ai-playlists). |
+| `/pins` | The albums and artists you pinned in Plexamp and how far their downloads are; the first time, a link to allow MusicAI to read your pins. See [pins.md](pins.md). |
 | `/follow_playlist link:<Spotify playlist>` | Follow a public Spotify playlist: every song in it is downloaded, also the ones added later, and counts as a song you like (as if rated 4★). No Plex playlist is made. Used in the requests channel, it goes to your private thread. See [Followed playlists](#followed-playlists). |
 | `/unfollow_playlist playlist:<one you follow>` | Stop following a playlist (it suggests yours as you type); the songs it brought stay. |
 | `/clean_library [preview]` | Admin only: tidy the shared library in the background (`album_artist_merger.py`, every pass): one folder per artist and per album, Lidarr's names winning (Lidarr moves its own files), loose files filed, albums matched to Lidarr's, duplicate songs — the same recording by sound — moved to the quarantine folder, Plex's split albums joined. Band names are never split ("Ouzvj, Dojc & Fohi"), different albums are never joined ("The Ytuisfimk 3"), and nothing is deleted outright. `preview:True` only reports what would change. Reports in your thread. |

@@ -23,9 +23,9 @@ follows from that:
   more when people like the other songs of its album, and the missing songs of
   an album someone clearly loves are fetched. It is a small weight, never
   enough to keep a song people dislike.
-- **Nobody's whole discography.** MusicAI follows one favourite artist per kind
-  of music a user likes, and gets what that artist releases now, not their
-  back catalogue: a disk full of songs nobody plays helps no one.
+- **A whole discography only for who asks.** A disk full of songs nobody plays
+  helps no one, so no cycle downloads an artist's back catalogue. A user who
+  wants one pins the artist in Plexamp.
 - **A song has to earn its place.** Every song MusicAI picks is on trial until
   someone likes it.
 - **What users do decides**, not charts, popularity or tidiness: plays, skips,
@@ -41,22 +41,26 @@ follows from that:
   asked for; and from Plex's own music data: the similar artists, styles and
   moods of their favourites, and Plex's sonic analysis. One judgment is used
   everywhere. See [docs/taste.md](docs/taste.md).
-- **New music that fits.** Each cycle fulfils queued requests, gets the
-  recent songs of one favourite artist for each of a user's taste groups
-  (rap, rock & pop, soundtracks...), completes albums the user loves, and
-  downloads songs picked for that user: songs like the ones they love, the
+- **New music that fits.** Each cycle fulfils queued requests, completes
+  albums the user loves, and downloads songs picked for that user, a share
+  for each of their taste groups (rap, rock & pop, soundtracks...): songs like the ones they love, the
   most popular songs of the artists Plex lists with their favourites, and
   only those trending (Billboard by genre, TikTok, Spotify) or popular
   playlist songs that fit them. How the user takes to each kind of pick
   (loved, played, never played, deleted) weighs its next picks. Every user
   gets two playlists of the new songs: "Trending Now for You" (the chart and
   playlist songs) and "You Might Like" (the songs picked from their taste,
-  their followed artists' new ones, albums they love). **A song stays in its
+  albums they love). **A song stays in its
   playlist until they have listened to it**, however many cycles later.
 - **Picked for You.** Every day each user gets library songs they haven't
   heard yet that sound like the ones they love (Plex's sonic analysis), in a
   playlist on their own account. Songs they haven't listened to stay in it;
   new picks take the place of the others.
+- **Pins.** Pin an album in Plexamp and the songs it lacks are downloaded; pin
+  an artist and their whole catalogue is, new releases included. Lidarr
+  searches first, MusicAI gets what is left. Nothing pinned is ever deleted by
+  the library review. `/pins` shows how far each pin is. See
+  [docs/pins.md](docs/pins.md).
 - **Followed Spotify playlists.** `/follow_playlist` with a public Spotify
   playlist link: every song in it is downloaded, also the ones added later,
   and counts as a song the listener likes. No Plex playlist is made; the list
@@ -160,9 +164,7 @@ interrupted night carries on with the users still due. A user's cycle:
    users who played lately). Plex being unreachable is not a skip: the worker exits so the
    manager retries.
 3. **Album completion**, **trending**, **queued Discord requests**,
-   **popular Spotify playlists**,
-   **new releases** (the recent songs of the favourite artist of each of the
-   user's taste groups: `following.py`, [docs/lidarr.md](docs/lidarr.md)), and
+   **popular Spotify playlists**, and
    **songs picked from their taste** (songs like their loved songs from
    YouTube Music's song radio, Deezer's artist radio and Last.fm, and top
    songs of the artists Plex and Deezer list with their favourites). Once a
@@ -178,10 +180,10 @@ interrupted night carries on with the users still due. A user's cycle:
    library review deleted is not fetched again.
 4. **Finalise** — songs two users dislike go on the soon-to-go list, the
    user's "Soon to go", "Trending Now for You" and "You Might Like"
-   playlists are refreshed, and folders of one album under an artist ("21",
+   playlists are refreshed, and folders of one album under an artist ("37",
    "37 (Deluxe Edition)") are merged — never albums of different artists that
    share a name. The trending charts' and popular playlists' new songs go in
-   "Trending Now for You", the similar tracks', new releases' and album
+   "Trending Now for You", the similar tracks' and album
    completion's in "You Might Like" (a user's own requests go in neither).
    Only songs the user has listened to (played, skipped or rated) leave the
    two playlists; the others stay for as many cycles as it takes. A playlist
@@ -299,7 +301,7 @@ python3 album_artist_merger.py [--pass lidarr|songs|plex|…] [--artist NAME] [-
 | Module | Role |
 |---|---|
 | `entrypoint.py` | The manager: configuration, Plex tokens, schedule, child processes. |
-| `app.py` | `MusicAIAnalyzer` (scoring, discovery sources, Lidarr top artists) and the cycle (`_run_cycle`, `_stage_*`). |
+| `app.py` | `MusicAIAnalyzer` (scoring, discovery sources) and the cycle (`_run_cycle`, `_stage_*`). |
 | `taste.py` | Each user's taste from Plex's history, metadata and sonic analysis; which songs fit them; Picked for You. |
 | `library_state.py`, `library_review.py` | Probation and soon-to-go state; what stays and what goes. |
 | `downloader.py`, `downloader_manager.py` | The download pipeline, `LidarrClient`, the VPN; the shared download lock and Deezer login state. |
@@ -314,6 +316,7 @@ python3 album_artist_merger.py [--pass lidarr|songs|plex|…] [--artist NAME] [-
 | `delete_playlist.py`, `one_star_watcher.py` | The admin's Delete playlist; the admin's one-star deletions. |
 | `geo_relay.py`, `spotify_web.py`, `rate_limit.py` | Region locks; Spotify without its API; API rate limits. |
 | `ai_playlist_memory.py` | The AI playlists MusicAI made, and the ones their owner deleted: those count against the owner's taste and steer their next AI playlists. |
+| `pins.py`, `lidarr_artists.py`, `discography.py` | What listeners pin in Plexamp and what it lacks; Lidarr monitoring the pinned artists only; an album's songs and an artist's catalogue. |
 | `followed_playlists.py` | The Spotify playlists each listener follows, and which of their songs are downloaded. |
 | `are_you_sure.py` | A listener's "Are You Sure?" playlist: songs whose stars their listening has contradicted for a long time. |
 | `playlist_info.py` | Every playlist MusicAI makes says in its description what it is and how long its songs stay. |
@@ -352,10 +355,9 @@ and `tests/conftest.py` points `DATA_DIR` at a temporary folder.
   songs nobody hears, or wait while someone listens every day.
 - **The activity gate uses plays only.** Ratings and counts stay in Plex
   forever; only plays count as activity.
-- **Lidarr monitors only top artists.** "Monitored" means "download
+- **Lidarr monitors only pinned artists.** "Monitored" means "download
   everything this artist releases", and with the whole library in Lidarr's
-  root it would otherwise follow every artist it recognises. Even for those
-  it wants only recent releases.
+  root it would otherwise do so for every artist it recognises.
 - **An artist is known by their songs, not their name.** Databases list some
   artists under another spelling or a newer stage name and are full of
   namesakes; the right one is the one who made a song the user likes.

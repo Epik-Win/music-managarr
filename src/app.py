@@ -35,6 +35,7 @@ import re
 import hashlib
 
 import users
+from discography import album_tracklist, song_identity
 from naming import one_folder, parse_artist_field
 import request_history
 from paths import host_to_container as convert_host_path_to_container_path
@@ -156,7 +157,6 @@ LAST_FM_API_KEY = os.environ.get("LAST_FM_API_KEY", "")
 # Set once Last.fm refuses the key itself (similar_sources.lastfm_refused):
 # no more Last.fm calls in this cycle.
 _LASTFM_REFUSED = ''
-TOP_ARTISTS_PER_GROUP = max(1, int(os.environ.get("TOP_ARTISTS_PER_GROUP", "1")))
 DISCORD_ENABLED = os.environ.get("DISCORD_ENABLED", "true").lower() == "true"
 PREFERENCE_CONFIDENCE_THRESHOLD = float(os.environ.get("PREFERENCE_CONFIDENCE_THRESHOLD", "0.95"))  # auto-download once taste confidence reaches this
 MIN_TRACKS_FOR_CONFIDENCE = int(os.environ.get("MIN_TRACKS_FOR_CONFIDENCE", "50"))  # Minimum tracks analyzed to enable auto-download
@@ -195,33 +195,6 @@ def _lidarr_for_user(user_index):
     return lidarr_for_user(int(user_index) if user_index is not None else 0, instances)
 
 
-def _followed_on_instance(instance, exclude_user=None):
-    """{plex user: [their followed-artist rows]} for every user whose top
-    artists live in this Lidarr instance (several users can share one).
-    None when a user's list can't be read: an unreadable list must not be
-    mistaken for an empty one."""
-    followed = {}
-    data_dir = os.environ.get('DATA_DIR', '/app/data')
-    for index, plex_user in enumerate(users.plex_usernames(users.load_wizarr_mapping() or {})):
-        if plex_user == exclude_user or _lidarr_for_user(index) != instance:
-            continue
-        db_path = os.path.join(data_dir, plex_user, 'music_ai.db')
-        if not os.path.exists(db_path):
-            continue
-        try:
-            conn = sqlite3.connect(db_path)
-            try:
-                followed[plex_user] = [
-                    {'artist_name': name or '', 'foreign_artist_id': foreign, 'lidarr_artist_id': lidarr_id}
-                    for name, foreign, lidarr_id in conn.execute(
-                        'SELECT artist_name, foreign_artist_id, lidarr_artist_id FROM lidarr_followed_artists')]
-            finally:
-                conn.close()
-        except sqlite3.Error as exc:
-            if 'no such table' not in str(exc):
-                logger.warning(f"[LIDARR] Could not read the top artists of {plex_user}: {exc}")
-                return None
-    return followed
 LIDARR_USE_AS_METADATA = os.environ.get("LIDARR_USE_AS_METADATA", "false").strip().lower() == "true"
 # Songs a cycle downloads from the user's taste (taste.py), and at most this
 # many each from the trending charts and the popular playlists, best fit first.
@@ -917,17 +890,7 @@ class MusicAIAnalyzer:
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS lidarr_followed_artists (
-                artist_name TEXT PRIMARY KEY,
-                foreign_artist_id TEXT,
-                lidarr_artist_id INTEGER,
-                artist_score REAL,
-                recent_listen_count INTEGER,
-                followed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
+        cursor.execute('DROP TABLE IF EXISTS lidarr_followed_artists')
         
         # Migrate existing tables if columns don't exist
         try:
@@ -1419,7 +1382,7 @@ class MusicAIAnalyzer:
         `liking` (-1 … 1, with every play counted in full: whether the song
         deserves its place), `heard` (played, skipped, rated or kept), and
         `score` (the liking, 0 for a disliked song), which everything else
-        reads: the library review, album completion, the top artists."""
+        reads: the library review and album completion."""
         if profile is None:
             return 0
         judged = getattr(profile, 'lasting', None) or profile.songs
@@ -1521,422 +1484,6 @@ class MusicAIAnalyzer:
             logger.warning(f"Error getting top genres: {e}")
             return []
     
-    def get_recency_weighted_top_artists(self, limit=5, recency_days=30, score_threshold=0.6):
-        """
-        Identify the top N artists based on RECENT listening activity, so that an
-        artist you've only just started listening to can outrank an artist you
-        listened to heavily months ago but have since moved on from.
-
-        Unlike an all-time ranking, this only
-        considers plays within the last `recency_days` and adds a "freshness"
-        bonus for artists whose most recent play is very recent. This is what
-        powers the rotating Lidarr follow list.
-
-        Score formula: (avg_score * 0.4) + (normalized_recent_listens * 0.4) + (freshness * 0.2)
-
-        Returns: List of (artist, recent_listen_count, avg_score, artist_score, most_recent_played)
-                 tuples, sorted best-first.
-        """
-        try:
-            conn = sqlite3.connect(DB_PATH, timeout=DB_TIMEOUT)
-            cursor = conn.cursor()
-
-            now = int(time.time())
-            cutoff = now - (recency_days * 86400)
-
-            cursor.execute('''
-                SELECT artist,
-                       SUM(CASE WHEN view_count > 0 THEN view_count ELSE 1 END) as recent_listen_count,
-                       AVG(score) as avg_score,
-                       MAX(last_played) as most_recent_played
-                FROM track_scores
-                WHERE score >= ? AND last_played >= ?
-                GROUP BY artist
-                ORDER BY recent_listen_count DESC, avg_score DESC
-            ''', (score_threshold, cutoff))
-
-            artists = cursor.fetchall()
-            conn.close()
-
-            if not artists:
-                logger.warning(f"No artists found with recent activity (score >= {score_threshold}, last {recency_days} days)")
-                return []
-
-            max_listen_count = max((a[1] for a in artists), default=1)
-            artist_scores = []
-
-            for artist, recent_listen_count, avg_score, most_recent_played in artists:
-                normalized_listens = recent_listen_count / max(max_listen_count, 1)
-
-                days_since_played = (now - most_recent_played) / 86400 if most_recent_played else recency_days
-                freshness = max(0.0, 1 - (days_since_played / recency_days))
-
-                artist_score = (avg_score * 0.4) + (normalized_listens * 0.4) + (freshness * 0.2)
-                artist_scores.append((artist, recent_listen_count, avg_score, artist_score, most_recent_played))
-
-            artist_scores.sort(key=lambda a: a[3], reverse=True)
-            top = artist_scores[:limit]
-
-            logger.info(f"Top {len(top)} recency-weighted artists (last {recency_days}d): {[(a[0], round(a[3], 3)) for a in top]}")
-            return top
-
-        except Exception as e:
-            logger.warning(f"Error getting recency-weighted top artists: {e}")
-            return []
-
-    def get_taste_top_artists(self):
-        """The artists to follow, from the user's taste (taste.py: plays,
-        ratings and skips, the ones played lately first): the
-        TOP_ARTISTS_PER_GROUP favourites of each of their taste groups, or of
-        all their music when their songs fall in no group. A favourite nobody
-        can follow (_can_follow) leaves the place to the next one. In the shape of
-        get_recency_weighted_top_artists(): (artist, recent_listen_count,
-        avg_score, artist_score, most_recent_played). Empty while the taste
-        isn't known well enough."""
-        if not self.taste_ready():
-            return []
-        profile = self.taste
-        ranked = (profile.top_artists(6 * TOP_ARTISTS_PER_GROUP) if profile.groups
-                  else {'all their music': profile.favourites(6 * TOP_ARTISTS_PER_GROUP)})
-        top = []
-        for group, keys in ranked.items():
-            chosen = []
-            for key in keys:
-                name = profile.names.get(key, key)
-                if len(chosen) >= TOP_ARTISTS_PER_GROUP:
-                    break
-                if key in {taste_key for taste_key, _ in top} or not self._can_follow(name):
-                    continue
-                chosen.append(name)
-                liking = profile.artists.get(key, 0.0)
-                top.append((key, (name, 0, round(liking, 3), round(liking * profile.lately.get(key, 0.4), 3), 0)))
-            logger.info(f"Followed for {group}: {', '.join(chosen) or 'nobody'}")
-        return [artist for _, artist in top]
-
-    def _liked_titles(self, artist_name, limit=100):
-        """Titles of this artist's songs here, the ones the user likes most
-        first: what the artist is recognised by (following.py)."""
-        import taste
-        key, profile = taste.artist_key(artist_name), getattr(self, 'taste', None)
-        if profile is not None and profile.by_key:
-            songs = [(profile.songs.get(k, 0.0), s.title) for k, s in profile.by_key.items()
-                     if taste.artist_key(s.artist) == key]
-            if songs:
-                return [t for _, t in sorted(songs, key=lambda x: -x[0])[:limit]]
-        try:
-            with sqlite3.connect(DB_PATH, timeout=DB_TIMEOUT) as conn:
-                return [t for (t,) in conn.execute('SELECT title FROM track_scores WHERE artist = ? '
-                                                   'ORDER BY score DESC LIMIT ?', (artist_name, limit))]
-        except sqlite3.Error:
-            return []
-
-    def _deezer_artist(self, artist_name):
-        """Deezer's id of this artist, recognised by the user's songs, kept
-        for the cycle; None when Deezer has no such artist or can't be asked."""
-        import following
-        cache = self.__dict__.setdefault('_deezer_artists', {})
-        if artist_name not in cache:
-            try:
-                cache[artist_name] = (following.deezer_artist(artist_name, self._liked_titles(artist_name)), True)
-            except following.Unavailable as exc:
-                logger.info(f"{artist_name}: {exc}")
-                cache[artist_name] = (None, False)
-        return cache[artist_name]
-
-    def _can_follow(self, artist_name):
-        """False only when neither Deezer nor Lidarr has an artist of this name
-        with one of the user's songs: a channel, a soundtrack label, a name
-        made of several. Such a name would take a followed artist's place and
-        bring nothing."""
-        artist_id, answered = self._deezer_artist(artist_name)
-        if artist_id is not None or not answered:
-            return True
-        instance = _lidarr_for_user(int(APP_USER_INDEX) if str(APP_USER_INDEX).isdigit() else 0)
-        return bool(instance) and self._lidarr_find_artist(artist_name, instance[0], {'X-Api-Key': instance[1]}) is not None
-
-    def _lidarr_find_artist(self, artist_name, lidarr_url, headers):
-        """Lidarr's record of this artist (following.Lidarr.find): recognised
-        by the user's own songs, under any name MusicBrainz knows them by. None
-        when there is none or it can't be asked."""
-        import following
-        cache = self.__dict__.setdefault('_lidarr_artists', {})
-        if artist_name in cache:
-            return cache[artist_name]
-        try:
-            found = following.Lidarr(lidarr_url, headers['X-Api-Key']).find(
-                artist_name, self._liked_titles(artist_name), self._deezer_artist(artist_name)[0])
-        except Exception as exc:
-            logger.warning(f"[LIDARR] {artist_name} not looked up: {str(exc)[:160]}")
-            return None
-        cache[artist_name] = found
-        if found is None:
-            logger.info(f"[LIDARR] MusicBrainz has no '{artist_name}' with the songs here; "
-                        "their new songs come from Deezer alone")
-        elif following.norm(found.get('artistName')) != following.norm(artist_name):
-            logger.info(f"[LIDARR] {artist_name} is listed as {found.get('artistName')}")
-        return found
-
-    def _lidarr_add_or_monitor_artist(self, artist_name, artist_data, lidarr_url, headers):
-        """Follow the artist in Lidarr for recent releases only
-        (following.Lidarr.follow). Returns (foreign_artist_id,
-        lidarr_artist_id), or (None, None) when it failed."""
-        import following
-        try:
-            ids = following.Lidarr(lidarr_url, headers['X-Api-Key']).follow(artist_data, ALBUM_DIR)
-            logger.info(f"[LIDARR] ✓ Following {artist_name}: releases of the last {following.RELEASE_DAYS} days and new ones")
-            return ids
-        except Exception as exc:
-            logger.warning(f"[LIDARR] Could not follow {artist_name}: {str(exc)[:200]}")
-            return None, None
-
-    def _lidarr_unmonitor_artist(self, artist_name, lidarr_artist_id, foreign_artist_id, lidarr_url, headers):
-        """
-        Stop monitoring an artist that's been evicted from the top artists (does NOT delete
-        the artist or any already-downloaded files - just stops watching for new releases).
-        """
-        try:
-            lookup_id = lidarr_artist_id
-            if not lookup_id and foreign_artist_id:
-                get_url = f"{lidarr_url}/api/v1/artist/{foreign_artist_id}"
-                get_resp = requests.get(get_url, headers=headers, timeout=10)
-                if get_resp.status_code == 200:
-                    lookup_id = get_resp.json().get('id')
-
-            if not lookup_id:
-                logger.warning(f"[LIDARR] Could not resolve Lidarr artist id to unmonitor: {artist_name}")
-                return False
-
-            get_url = f"{lidarr_url}/api/v1/artist/{lookup_id}"
-            get_resp = requests.get(get_url, headers=headers, timeout=10)
-            if get_resp.status_code != 200:
-                logger.warning(f"[LIDARR] Could not fetch artist to unmonitor: {artist_name}")
-                return False
-
-            existing = get_resp.json()
-            existing['monitored'] = False
-            existing['monitorNewItems'] = 'none'
-
-            put_url = f"{lidarr_url}/api/v1/artist/{lookup_id}"
-            put_resp = requests.put(put_url, headers=headers, json=existing, timeout=15)
-            if put_resp.status_code in (200, 202):
-                logger.info(f"[LIDARR] ⤵ Unmonitored (no longer a top artist): {artist_name}")
-                return True
-            else:
-                logger.warning(f"[LIDARR] Failed to unmonitor {artist_name}: {put_resp.status_code} - {put_resp.text[:200]}")
-                return False
-
-        except Exception as e:
-            logger.warning(f"[LIDARR] Error unmonitoring {artist_name}: {e}")
-            return False
-
-    def enforce_top_artist_monitoring(self, user_index=0):
-        """Keep Lidarr monitoring exactly the artists in the users' top artist lists.
-
-        Lidarr adds an artist whenever it identifies that artist's files in
-        one of its root folders, and with a monitoring default other than
-        "none" it then searches for the artist's whole discography. The
-        rotation tables of all users are the only artists that should be
-        monitored, so each of those is (re)monitored, every other artist is
-        unmonitored (files untouched), and the root folders' defaults are held
-        at "none".
-
-        Returns the number of artists unmonitored, or None if skipped.
-        """
-        instance = _lidarr_for_user(user_index)
-        if not instance:
-            return None
-        lidarr_url = instance[0]
-        headers = {'X-Api-Key': instance[1], 'Content-Type': 'application/json'}
-
-        followed = _followed_on_instance(instance)
-        if followed is None:
-            return None
-        keep = {row['lidarr_artist_id'] for rows in followed.values() for row in rows if row['lidarr_artist_id']}
-
-        try:
-            for folder in requests.get(f"{lidarr_url}/api/v1/rootfolder", headers=headers, timeout=15).json():
-                if folder.get('defaultMonitorOption') != 'none' or folder.get('defaultNewItemMonitorOption') != 'none':
-                    folder['defaultMonitorOption'] = 'none'
-                    folder['defaultNewItemMonitorOption'] = 'none'
-                    requests.put(f"{lidarr_url}/api/v1/rootfolder/{folder['id']}",
-                                 headers=headers, json=folder, timeout=15)
-                    logger.info(f"[LIDARR] Root folder {folder.get('path')}: new artists are now added unmonitored")
-
-            artists = requests.get(f"{lidarr_url}/api/v1/artist", headers=headers, timeout=60).json()
-            unmonitor = [a['id'] for a in artists if a.get('monitored') and a['id'] not in keep]
-            remonitor = [a['id'] for a in artists if not a.get('monitored') and a['id'] in keep]
-            if unmonitor:
-                requests.put(f"{lidarr_url}/api/v1/artist/editor", headers=headers, timeout=60,
-                             json={'artistIds': unmonitor, 'monitored': False, 'monitorNewItems': 'none'})
-            if remonitor:
-                requests.put(f"{lidarr_url}/api/v1/artist/editor", headers=headers, timeout=60,
-                             json={'artistIds': remonitor, 'monitored': True, 'monitorNewItems': 'new'})
-            logger.info(f"[LIDARR] Monitoring limited to {len(keep)} top artist(s): "
-                        f"unmonitored {len(unmonitor)}, re-monitored {len(remonitor)}")
-            return len(unmonitor)
-        except Exception as exc:
-            logger.warning(f"[LIDARR] Could not enforce top-artist monitoring: {exc}")
-            return None
-
-    def sync_top_artists_to_lidarr(self, top_n=None, recency_days=30, min_artist_score=0.6, user_index=0):
-        """
-        Keep the user's top artists followed in Lidarr for their recent
-        releases (following.py): the favourite of each of their taste groups
-        (get_taste_top_artists), or, while the taste isn't known well enough,
-        the `top_n` artists of their RECENT listening.
-        Artists compete for these slots: as a new artist climbs into the top,
-        whichever currently-followed artist has fallen the furthest is evicted
-        (unmonitored in Lidarr, but its already-downloaded music is left alone).
-        It runs in each user's download cycle, so the list changes once a cycle.
-
-        Returns: Dict with statistics {'top_artists': [...], 'added': int, 'evicted': int,
-                                        'unchanged': int, 'errors': int}
-        """
-        top_n = top_n if top_n is not None else TOP_ARTISTS_PER_GROUP
-        stats = {'top_artists': [], 'added': 0, 'evicted': 0, 'unchanged': 0, 'errors': 0}
-
-        instance = _lidarr_for_user(user_index)
-        if not instance:
-            logger.warning("[LIDARR] Not configured")
-            return stats
-        lidarr_url, lidarr_api = instance
-
-        headers = {'X-Api-Key': lidarr_api, 'Content-Type': 'application/json'}
-
-        # 1. The current top N: the taste's favourites, else recent listening
-        new_top = self.get_taste_top_artists()
-        if not new_top:
-            new_top = self.get_recency_weighted_top_artists(
-                limit=top_n, recency_days=recency_days, score_threshold=min_artist_score
-            )
-        if not new_top:
-            logger.info("[LIDARR] No recently-active artists found; leaving the followed artists as they are")
-            return stats
-
-        new_top_names = {a[0] for a in new_top}
-        stats['top_artists'] = [a[0] for a in new_top]
-
-        # 2. Load who we're currently following (as tracked by this rotation, not Lidarr's full library)
-        conn = sqlite3.connect(DB_PATH, timeout=DB_TIMEOUT)
-        cursor = conn.cursor()
-        cursor.execute('SELECT artist_name, foreign_artist_id, lidarr_artist_id FROM lidarr_followed_artists')
-        currently_followed = {row[0]: {'foreign_artist_id': row[1], 'lidarr_artist_id': row[2]} for row in cursor.fetchall()}
-
-        to_add = new_top_names - set(currently_followed.keys())
-        to_evict = set(currently_followed.keys()) - new_top_names
-        to_keep = new_top_names & set(currently_followed.keys())
-
-        logger.info(f"[LIDARR] Top artists rotation: keep {len(to_keep)}, add {len(to_add)}, evict {len(to_evict)}")
-
-        # 3. Evict artists that fell out of the top N (unmonitor only, files
-        # untouched). One Lidarr can follow several users' top artists: an
-        # artist another user still follows stays monitored, and only leaves
-        # this user's rotation.
-        others = _followed_on_instance(instance, exclude_user=APP_USER_NAME) or {}
-        for artist_name in to_evict:
-            info = currently_followed[artist_name]
-            still_followed_by = [user for user, rows in others.items() if any(
-                (info.get('lidarr_artist_id') and row['lidarr_artist_id'] == info.get('lidarr_artist_id'))
-                or (info.get('foreign_artist_id') and row['foreign_artist_id'] == info.get('foreign_artist_id'))
-                or row['artist_name'].casefold() == artist_name.casefold() for row in rows)]
-            if still_followed_by:
-                logger.info(f"[LIDARR] {artist_name} leaves this user's top artists but stays monitored: "
-                            f"{', '.join(still_followed_by)} still follow(s) it")
-                success = True
-            else:
-                success = self._lidarr_unmonitor_artist(
-                    artist_name, info.get('lidarr_artist_id'), info.get('foreign_artist_id'), lidarr_url, headers
-                )
-            if success:
-                cursor.execute('DELETE FROM lidarr_followed_artists WHERE artist_name = ?', (artist_name,))
-                stats['evicted'] += 1
-            else:
-                stats['errors'] += 1
-        conn.commit()
-
-        # 4. Add newly-qualifying artists
-        artist_lookup = {a[0]: a for a in new_top}
-        for artist_name in to_add:
-            artist_data = self._lidarr_find_artist(artist_name, lidarr_url, headers)
-            if not artist_data:
-                logger.info(f"[LIDARR] Artist not found in search: {artist_name}")
-                stats['errors'] += 1
-                continue
-
-            foreign_artist_id, lidarr_artist_id = self._lidarr_add_or_monitor_artist(
-                artist_name, artist_data, lidarr_url, headers
-            )
-            if foreign_artist_id:
-                _, recent_listen_count, _, artist_score, _ = artist_lookup[artist_name]
-                cursor.execute('''
-                    INSERT OR REPLACE INTO lidarr_followed_artists
-                    (artist_name, foreign_artist_id, lidarr_artist_id, artist_score, recent_listen_count, followed_at, last_updated)
-                    VALUES (?, ?, ?, ?, ?, COALESCE((SELECT followed_at FROM lidarr_followed_artists WHERE artist_name = ?), CURRENT_TIMESTAMP), CURRENT_TIMESTAMP)
-                ''', (artist_name, foreign_artist_id, lidarr_artist_id, artist_score, recent_listen_count, artist_name))
-                stats['added'] += 1
-            else:
-                stats['errors'] += 1
-        conn.commit()
-
-        # 5. Artists that stay: the releases that are recent now, and their scores
-        for artist_name in to_keep:
-            info = currently_followed[artist_name]
-            if info.get('lidarr_artist_id'):
-                self._lidarr_add_or_monitor_artist(artist_name, {
-                    'id': info['lidarr_artist_id'], 'foreignArtistId': info.get('foreign_artist_id')}, lidarr_url, headers)
-            _, recent_listen_count, _, artist_score, _ = artist_lookup[artist_name]
-            cursor.execute('''
-                UPDATE lidarr_followed_artists
-                SET artist_score = ?, recent_listen_count = ?, last_updated = CURRENT_TIMESTAMP
-                WHERE artist_name = ?
-            ''', (artist_score, recent_listen_count, artist_name))
-            stats['unchanged'] += 1
-        conn.commit()
-        conn.close()
-
-        logger.info(
-            f"[LIDARR] Top artists rotation complete: {stats['added']} added, "
-            f"{stats['evicted']} evicted, {stats['unchanged']} unchanged, {stats['errors']} errors"
-        )
-        logger.info(f"[LIDARR] Currently following: {sorted(new_top_names)}")
-        return stats
-
-    def download_recent_songs(self, artists):
-        """The recent songs (following.recent_songs) of the followed artists
-        that the library doesn't have, at most FOLLOW_SONGS per artist, on
-        probation like every pick. Returns how many downloaded."""
-        import following
-        import taste
-        picks = []
-        for name in artists:
-            artist_id, _answered = self._deezer_artist(name)
-            listed = (self.__dict__.get('_lidarr_artists', {}).get(name) or {}).get('artistName')
-            if not artist_id and listed and following.norm(listed) != following.norm(name):
-                # Known there, as in MusicBrainz, under their main name.
-                try:
-                    artist_id = following.deezer_artist(listed, self._liked_titles(name))
-                except following.Unavailable:
-                    artist_id = None
-            if not artist_id:
-                logger.info(f"🆕 {name}: not on Deezer; their releases come from Lidarr alone")
-                continue
-            profile = getattr(self, 'taste', None)
-            try:
-                new = following.recent_songs(
-                    artist_id, name, limit=following.SONGS_PER_ARTIST,
-                    owned=lambda artist, title: profile is not None and profile.owns(artist, title))
-            except following.Unavailable as exc:
-                logger.info(f"🆕 {name}: {exc}")
-                continue
-            logger.info(f"🆕 {name}: {len(new)} new song(s) from the last {following.RELEASE_DAYS} days to get")
-            picks += [{'artist': s['artist'], 'title': s['title'], 'album': s['album'], 'type': 'song',
-                       'confidence': 1.0, 'source': taste.NEW_RELEASE, 'reason': f"New from {name} ({s['released']})"}
-                      for s in new]
-        if not picks:
-            return 0
-        return len(self.download_recommended_music(picks, preference_confidence=1.0, playlist='similar',
-                                                   limit=len(picks)) or [])
-
     def get_recently_played_tracks(self, limit=100):
         """
         Get the most recently played/added tracks from the library.
@@ -3029,12 +2576,12 @@ class MusicAIAnalyzer:
             artist = album.parentTitle or ''
             if compact(artist) in ('variousartists', 'va', 'various'):
                 continue
-            tracklist = _deezer_album_tracklist(artist, album.title, present)
+            tracklist = album_tracklist(artist, album.title, present)
             if not tracklist:
                 logger.info(f"📀 '{artist} - {album.title}': no matching release found, not completing it")
                 continue
-            have = {_song_identity(t) for t in present}
-            missing = [t for t in tracklist if _song_identity(t) not in have]
+            have = {song_identity(t) for t in present}
+            missing = [t for t in tracklist if song_identity(t) not in have]
             if not missing:
                 continue
             if len(missing) > ALBUM_COMPLETION_MAX_TRACKS:
@@ -4787,7 +4334,7 @@ def _new_cycle_stats(cycle_start_time) -> dict:
         'user': APP_USER_NAME,
         'start_time': cycle_start_time,
         'downloads': {
-            'trending': 0, 'user_playlists': 0, 'top_artists': 0,
+            'trending': 0, 'user_playlists': 0,
             'similar_tracks': 0, 'album_completion': 0, 'discord_requests': 0, 'total': 0,
         },
         'metadata_fixes': 0,
@@ -4804,76 +4351,6 @@ def _stagger_start(user_index: int) -> None:
         delay = min(user_index * stagger_seconds, 120)
         logger.info(f"⏳ Staggering start for user {APP_USER_NAME} (index {user_index}): waiting {delay}s")
         time.sleep(delay)
-
-
-def _song_identity(title: str):
-    """A song's title as album completion compares it: case, punctuation and
-    "(feat. …)" ignored, versions ("Live", "Remix") kept apart."""
-    from song_dedup import title_core, variant_labels
-    return title_core(title), variant_labels(title)
-
-
-_EDITION_WORDS = {'collectors', 'collector', 's', 'edition', 'deluxe', 'expanded', 'anniversary', 'remastered',
-                  'remaster', 'version', 'special', 'bonus', 'track', 'tracks', 'super', 'complete', 'th'}
-
-
-def _same_album_title(candidate: str, album_title: str) -> bool:
-    """A release title that is this album's: a fuzzy match, or the title
-    followed only by edition words ("TIDE. COLLECTORS EDITION.")."""
-    from lidarr_catalog import normalize_words, titles_match
-    if titles_match(candidate, album_title)[0]:
-        return True
-    cand, mine = normalize_words(candidate), normalize_words(album_title)
-    if not mine or not cand.startswith(mine + ' '):
-        return False
-    return all(w in _EDITION_WORDS or w.isdigit() or re.fullmatch(r'\d+(st|nd|rd|th)', w)
-               for w in cand[len(mine) + 1:].split())
-
-
-def _deezer_album_tracklist(artist: str, album_title: str, present: List[str]) -> List[str]:
-    """The track titles of the Deezer release that is this album: same artist,
-    the same title (or that title plus edition words), and most of the songs
-    already here on it (at least two, and 60 %). Releases come from an album
-    search and from the artist's own discography (a search for a famous title
-    returns mostly covers). The most songs found, then an exact title, then
-    the shorter edition wins."""
-    from lidarr_catalog import _title_as_written, name_similarity
-    get = lambda url, **params: requests.get(url, params=params, timeout=15).json().get('data') or []
-    try:
-        found = get('https://api.deezer.com/search/album', q=f'artist:"{artist}" album:"{album_title}"', limit=10)
-    except Exception as e:
-        logger.debug(f"Deezer album search failed for {artist} - {album_title}: {e}")
-        return []
-    releases = {a['id']: a for a in found
-                if name_similarity((a.get('artist') or {}).get('name', ''), artist) >= 0.85}
-    for artist_id in {a['artist']['id'] for a in releases.values() if (a.get('artist') or {}).get('id')}:
-        try:
-            for a in get(f'https://api.deezer.com/artist/{artist_id}/albums', limit=200):
-                releases.setdefault(a['id'], a)
-        except Exception as e:
-            logger.debug(f"Deezer discography failed for artist {artist_id}: {e}")
-    have = {_song_identity(t) for t in present}
-    needed = max(2, -(-len(have) * 6 // 10))
-    best = None
-    candidates = [a for a in releases.values()
-                  if a.get('record_type') != 'compile' and _same_album_title(a.get('title', ''), album_title)]
-    # An exact title and a full album first: only the first few track lists are fetched.
-    candidates.sort(key=lambda a: (_title_as_written(a['title']) != _title_as_written(album_title),
-                                   a.get('record_type') != 'album'))
-    for item in candidates[:8]:
-        try:
-            titles = [t['title'] for t in get(f"https://api.deezer.com/album/{item['id']}/tracks", limit=200)
-                      if t.get('title')]
-        except Exception as e:
-            logger.debug(f"Deezer track list failed for album {item.get('id')}: {e}")
-            continue
-        overlap = len(have & {_song_identity(t) for t in titles})
-        if overlap < min(needed, len(have)) or overlap < 2:
-            continue
-        rank = (overlap, _title_as_written(item['title']) == _title_as_written(album_title), -len(titles))
-        if best is None or rank > best[0]:
-            best = (rank, titles)
-    return best[1] if best else []
 
 
 def _stage_album_completion(analyzer, cycle_stats: dict) -> None:
@@ -5019,30 +4496,6 @@ def _stage_popular_playlists(analyzer, cycle_stats: dict) -> None:
         _record_stage_error(cycle_stats, 'list', f"Popular playlists error: {str(exc)[:100]}")
 
 
-def _stage_followed_artists(analyzer, cycle_stats: dict, user_index: int) -> None:
-    """Follow one favourite artist per taste group, and get their recent songs."""
-    _log_banner("🆕 FOLLOWED ARTISTS: THE FAVOURITE OF EACH TASTE GROUP, RECENT SONGS ONLY 🆕")
-    try:
-        followed = []
-        if LIDARR_URLS and LIDARR_API_KEYS:
-            try:
-                followed = analyzer.sync_top_artists_to_lidarr(user_index=user_index)['top_artists']
-            except Exception as exc:
-                logger.warning(f"Error syncing the followed artists to Lidarr: {str(exc)[:100]}")
-            # Runs whatever the rotation did, so anything Lidarr added on its
-            # own since the last cycle is unmonitored again.
-            analyzer.enforce_top_artist_monitoring(user_index)
-        if not followed:
-            followed = [a[0] for a in analyzer.get_taste_top_artists()]
-        if not followed:
-            logger.info("Nobody to follow yet: not enough listening to know this user's favourites")
-            return
-        _push_cycle_status("New releases", "Getting the followed artists' recent songs")
-        cycle_stats['downloads']['top_artists'] = analyzer.download_recent_songs(followed)
-    except Exception as exc:
-        _record_stage_error(cycle_stats, 'list', f"Followed artists error: {str(exc)[:100]}")
-
-
 def _stage_similar_tracks(analyzer, cycle_stats: dict) -> None:
     """Songs picked from the user's taste (taste.py) for "You Might Like";
     while their taste isn't known well enough, songs similar to the ones
@@ -5109,7 +4562,7 @@ def _stage_finalize(analyzer, cycle_stats: dict, user_index: int) -> None:
     cycle_stats['library_stats'] = _library_stats()
     cycle_stats['downloads']['total'] = sum(
         cycle_stats['downloads'][k] for k in
-        ('trending', 'user_playlists', 'top_artists', 'similar_tracks', 'album_completion', 'discord_requests')
+        ('trending', 'user_playlists', 'similar_tracks', 'album_completion', 'discord_requests')
     )
 
     _log_banner("📝 FIXING ALL MUSIC METADATA 📝")
@@ -5208,7 +4661,6 @@ def _run_cycle(analyzer, run_once: bool):
         _stage_trending(analyzer, cycle_stats)
         _stage_discord_requests(analyzer, cycle_stats)
         _stage_popular_playlists(analyzer, cycle_stats)
-        _stage_followed_artists(analyzer, cycle_stats, user_index)
         _stage_similar_tracks(analyzer, cycle_stats)
         _stage_finalize(analyzer, cycle_stats, user_index)
         _push_cycle_status("Finalizing", f"Filling '{TRENDING_PLAYLIST}' and '{SIMILAR_PLAYLIST}'")

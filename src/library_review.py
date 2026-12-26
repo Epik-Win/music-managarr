@@ -43,8 +43,8 @@ and requests), stored by their cycle; 0 for a song they dislike.
 
 Judgments are taken per user (each user's own database) and the best one
 counts: a song one user loves stays even if the others never play it.
-Never deleted: songs judged GRADUATION_SCORE or more, and songs Plex does
-not know yet. A song Lidarr has is deleted by Lidarr and its album
+Never deleted: songs judged GRADUATION_SCORE or more, songs of an album or
+artist somebody has pinned (pins.py), and songs Plex does not know yet. A song Lidarr has is deleted by Lidarr and its album
 unmonitored, so Lidarr doesn't download it again, and every deleted song is
 blacklisted for every user so no cycle does. Nothing is deleted while
 ENABLE_AUTO_DELETE is off, or while Lidarr can't be asked.
@@ -305,6 +305,9 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
     scores = best_scores((t.key for t in by_path.values()), databases)
     score_of = lambda path: scores.get(by_path[path].key, 0.0) if path in by_path else 0.0
     heard = lambda path: path in by_path and by_path[path].key in scores
+    import pins
+    is_pinned = pins.kept_by()
+    pinned = lambda path: path in by_path and is_pinned(by_path[path])
     albums: Dict[str, Dict[str, float]] = {}
     for path in by_path:
         if heard(path):
@@ -358,7 +361,7 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
         for path, since in probation:
             if path in done["graduated"] or since >= ripe:
                 continue
-            if path not in by_path:
+            if path not in by_path or pinned(path):
                 continue
             if not heard(path):
                 done["not_heard_yet"].append(path)      # nobody played, skipped or rated it
@@ -374,7 +377,7 @@ def review(section, when: str, dry_run: bool = False) -> Dict[str, List[str]]:
         on_probation = {p for p, _ in library_state.songs(library_state.PROBATION)}
         candidates = []
         for path, track in by_path.items():
-            if path in gone or not os.path.isfile(path):
+            if path in gone or not os.path.isfile(path) or pinned(path):
                 continue
             score = score_of(path)
             added = getattr(track, "addedAt", None)

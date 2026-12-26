@@ -10,7 +10,7 @@ import discord_bot
 
 def test_every_command_is_registered():
     names = {c.name for c in discord_bot.bot.tree.get_commands()}
-    assert names == {'request', 'ai_playlist', 'library_status', 'one_star_delete', 'clean_library', 'follow_playlist', 'unfollow_playlist'}
+    assert names == {'request', 'ai_playlist', 'pins', 'library_status', 'one_star_delete', 'clean_library', 'follow_playlist', 'unfollow_playlist'}
 
 
 def test_library_status_answers_before_counting_the_library(monkeypatch):

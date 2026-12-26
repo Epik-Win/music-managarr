@@ -136,8 +136,8 @@ def lidarr_instances() -> List[Tuple[str, str]]:
     """The configured Lidarr instances, [(url, api_key)], in user order.
 
     LIDARR_URLS and LIDARR_API_KEYS are parallel lists (comma- or
-    semicolon-separated); see lidarr_for_user for which one a user follows
-    their top artists in. LIDARR_URL / LIDARR_API_KEY are accepted for a
+    semicolon-separated); see lidarr_for_user for which one a user's pinned
+    artists are monitored in. LIDARR_URL / LIDARR_API_KEY are accepted for a
     single instance. The first entry is the library's: it owns /music/albums
     and is the one the reconcile, Fix Metadata and the library review consult."""
     def split(*names):
@@ -148,9 +148,9 @@ def lidarr_instances() -> List[Tuple[str, str]]:
 
 
 def lidarr_for_user(user_index: int, instances: Optional[List[Tuple[str, str]]] = None) -> Optional[Tuple[str, str]]:
-    """The Lidarr instance (url, api_key) user N follows their top artists
+    """The Lidarr instance (url, api_key) user N's pinned artists are monitored
     in: entry N, or the first instance for a user without an entry of their
-    own — so one Lidarr follows every user's top artists. None without Lidarr."""
+    own, so one Lidarr can serve everybody. None without Lidarr."""
     instances = lidarr_instances() if instances is None else instances
     if not instances:
         return None

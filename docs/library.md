@@ -92,7 +92,7 @@ scores are fresh:
    until they have).
 3. **Disk space.** When free space is below `DISK_LOW_GB` (10), songs are
    deleted until `DISK_TARGET_GB` (20) is free, at most `DISK_DELETE_MAX`
-   (250) per review, from any album, followed artists' included:
+   (250) per review, from any album:
    - songs on the soon-to-go list first, oldest first;
    - then the songs everyone who heard them dislikes (skipped, rated low);
    - then every other song, lowest judgment first (0 for a song nobody has
@@ -101,6 +101,9 @@ scores are fresh:
 
    Disk space is looked at every night, cycles or not (`--when start`), so a
    disk filled by requests or Lidarr doesn't wait for the next cycle.
+
+**Pinned.** The songs of an album or artist somebody has pinned in Plexamp
+([pins.md](pins.md)) are deleted in neither step, as long as it is pinned.
 
 **Albums.** Albums people like are kept whole when possible. In both steps
 above a song's judgment gains up to `ALBUM_WEIGHT` (0.05) from its album: the

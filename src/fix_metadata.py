@@ -197,7 +197,7 @@ def _library_spelling(names: Iterable[str], file_path: str) -> Optional[str]:
     names (a Japanese composer under the Latin spelling of his name): the one
     with the most songs, so the artist isn't split in two. None when the
     library has none."""
-    from following import norm
+    from discography import norm
     wanted, root = {norm(n) for n in names if n} - {""}, _library_root_of(file_path)
     if not wanted or not root or not os.path.isdir(root):
         return None
