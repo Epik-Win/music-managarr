@@ -1,0 +1,40 @@
+# LiteLLM config for the automatic ARL renewal: add mcp_servers to LiteLLM's
+# config.yaml. No key reaches a server unless it is granted (allow_all_keys is
+# off by default), so grant both to one key only, the one MusicAI uses as
+# ARL_AUTO_API_KEY:
+#   * with LiteLLM's database: a virtual key whose object_permission lists
+#     mcp_servers: [deezer_browser, deezer_passwords];
+#   * with custom auth: return that key's UserAPIKeyAuth with
+#     object_permission=LiteLLM_ObjectPermissionTable(
+#         object_permission_id="musicai-arl",
+#         mcp_servers=["deezer_browser", "deezer_passwords"])
+# and let that key use only a model that handles tool calls well.
+mcp_servers:
+  deezer_browser:
+    url: http://deezer-browser-mcp:8931/mcp
+    transport: http
+    description: Headless browser with its own profile, for signing in to Deezer
+    available_on_public_internet: false
+    # Only what a sign-in needs: no arbitrary Playwright code, no file uploads.
+    allowed_tools:
+      - browser_navigate
+      - browser_navigate_back
+      - browser_snapshot
+      - browser_click
+      - browser_type
+      - browser_fill_form
+      - browser_press_key
+      - browser_select_option
+      - browser_hover
+      - browser_wait_for
+      - browser_handle_dialog
+      - browser_tabs
+      - browser_find
+      - browser_evaluate
+  deezer_passwords:
+    url: http://deezer-passwords-mcp:8000/mcp
+    transport: http
+    auth_type: bearer_token
+    authentication_token: os.environ/DEEZER_PASSWORDS_MCP_TOKEN
+    description: The Deezer login from the password vault (no other entries)
+    available_on_public_internet: false
