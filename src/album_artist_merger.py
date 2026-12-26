@@ -48,6 +48,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import library_owner
 import library_state
+from naming import one_folder
 
 logger = logging.getLogger(__name__)
 
@@ -418,7 +419,7 @@ def _sanitize_dirname(name: str) -> str:
     name = re.sub(r"[\x00-\x1f\x7f]+", "", name)
     name = re.sub(r"[\\/:*?\"<>|]", "-", name)
     name = re.sub(r"\s+", " ", name).strip()
-    return name[:200] or "Unknown"
+    return one_folder(name[:200])
 
 
 # ---------------------------------------------------------------------------

@@ -46,7 +46,7 @@ One-time setup
      ARL_SERVER_SECRET=<a passphrase>
 """
 
-import os, time, secrets, logging, threading
+import collections, hmac, os, time, secrets, logging, threading
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import urlencode, parse_qs
@@ -59,7 +59,10 @@ from flask import (Flask, request, jsonify, redirect,
 # ---------------------------------------------------------------------------
 PORT            = int(os.environ.get("PORT", 8888))
 DATA_DIR        = os.environ.get("DATA_DIR", "/app/data")
-SECRET          = os.environ.get("ARL_SERVER_SECRET", "musicai")
+SECRET          = os.environ.get("ARL_SERVER_SECRET", "").strip()
+if SECRET.lower() in ("musicai", "change-me"):      # the values of public examples
+    SECRET = ""
+WRONG_TRIES, WRONG_SECONDS = 10, 600
 APP_ID          = os.environ.get("DEEZER_APP_ID", "")
 APP_SECRET      = os.environ.get("DEEZER_APP_SECRET", "")
 PUBLIC_URL      = os.environ.get("ARL_PUBLIC_URL", "").strip().rstrip("/")
@@ -84,6 +87,7 @@ app.secret_key = os.environ.get("FLASK_SECRET", secrets.token_hex(24))
 # Global server state — controlled by the lifecycle loop
 # ---------------------------------------------------------------------------
 
+_wrong_tries   = collections.deque(maxlen=WRONG_TRIES)   # when a wrong passphrase was given
 _server_lock   = threading.Lock()
 _http_server   = None          # werkzeug WSGIServer instance when port is open
 _server_thread = None          # thread running _http_server.serve_forever()
@@ -602,7 +606,15 @@ def oauth_callback():
 
 @app.route("/submit-arl", methods=["POST"])
 def submit_arl():
-    if request.form.get("secret", "") != SECRET:
+    if not SECRET:
+        session["err"] = "Pasting is off until ARL_SERVER_SECRET holds a passphrase of your own."
+        return redirect(url_for("index"))
+    now = time.monotonic()
+    if len(_wrong_tries) == _wrong_tries.maxlen and now - _wrong_tries[0] < WRONG_SECONDS:
+        session["err"] = "Too many wrong passphrases. Try again in a few minutes."
+        return redirect(url_for("index"))
+    if not hmac.compare_digest(request.form.get("secret", "").encode(), SECRET.encode()):
+        _wrong_tries.append(now)
         session["err"] = "Incorrect server passphrase."
         return redirect(url_for("index"))
     arl = request.form.get("arl", "").strip()

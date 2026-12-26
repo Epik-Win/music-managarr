@@ -62,7 +62,7 @@ PENDING_REJECTION_MESSAGES: List[discord.Message] = []
 PENDING_REJECTION_LOCK = asyncio.Lock()
 # Import link extractor for YouTube/TikTok
 try:
-    from link_extractor import extract_link_metadata, extract_urls_from_text, parse_primary_artist
+    from link_extractor import extract_link_metadata, extract_urls_from_text, link_site, parse_primary_artist
 except ImportError:
     logger.warning("⚠️ link_extractor module not found; music_requests link extraction disabled")
     extract_link_metadata = None
@@ -1012,17 +1012,23 @@ def _resolve_admin_discord_handle() -> str | None:
     return admin_discord or next(iter(mapping), None)
 
 
+def _member_by_account(guild, who) -> Optional[discord.Member]:
+    """The member with this Discord id or username. Nicknames and display
+    names are left out: anyone can take somebody else's."""
+    who = str(who or '').strip()
+    if guild is None or not who:
+        return None
+    if who.isdigit():
+        member = guild.get_member(int(who))
+        if member is not None:
+            return member
+    return next((m for m in guild.members if m.name.lower() == who.lower()), None)
+
+
 def _admin_member(guild) -> Optional[discord.Member]:
     """The admin's member object in a guild (from DISCORD_TO_PLEX_MAPPING_ADMIN
     or the first mapping entry), or None."""
-    handle = _resolve_admin_discord_handle()
-    if not handle or guild is None:
-        return None
-    member = guild.get_member_named(handle)
-    if member is None:
-        member = next((m for m in guild.members
-                       if handle.lower() in (m.name.lower(), m.display_name.lower())), None)
-    return member
+    return _member_by_account(guild, _resolve_admin_discord_handle())
 
 
 async def _send_private_admin_message(message: str, *, embed: discord.Embed | None = None) -> bool:
@@ -1080,19 +1086,6 @@ async def _deliver_admin_notices() -> None:
 # -- asking a requester which song they meant (request_choice.py) --------------
 
 _CHOICE_PREFIX = "mai-choice:"
-
-
-def _member_for(guild, who: str) -> Optional[discord.Member]:
-    """A guild member by Discord id, username or display name."""
-    if guild is None or not who:
-        return None
-    if str(who).isdigit():
-        member = guild.get_member(int(who))
-        if member is not None:
-            return member
-    name = str(who).lower()
-    return guild.get_member_named(str(who)) or next(
-        (m for m in guild.members if name in (m.name.lower(), m.display_name.lower())), None)
 
 
 def _option_label(option) -> str:
@@ -1156,7 +1149,7 @@ async def _deliver_request_choices() -> None:
     for question in questions:
         try:
             if question['status'] == 'new':
-                member = _member_for(channel.guild if channel else None, question['discord_user'])
+                member = _member_by_account(channel.guild if channel else None, question['discord_user'])
                 thread = await _request_thread(channel, member) if member is not None else None
                 if thread is None:
                     logger.warning(f"Can't ask {question['discord_user']} which song they meant: no thread")
@@ -1585,7 +1578,7 @@ def _cycle_display_name(plex_user: str) -> str:
     discord_name = next((d for d, p in DISCORD_TO_PLEX_MAPPING.items() if p == plex_user), None)
     if discord_name:
         for guild in (getattr(bot, 'guilds', None) or []):
-            member = _member_for(guild, discord_name)
+            member = _member_by_account(guild, discord_name)
             if member is not None:
                 return member.display_name
     return plex_user
@@ -2340,7 +2333,7 @@ async def _handle_request(message, private, requested: bool = False):
             for url in urls:
                 try:
                     # Determine if it's a valid music link (YouTube, TikTok, Shazam, or Spotify)
-                    if not any(domain in url.lower() for domain in ['youtube.com', 'youtu.be', 'tiktok.com', 'vt.tiktok.com', 'vm.tiktok.com', 'shazam.com', 'spotify.com']):
+                    if link_site(url) not in ('youtube', 'tiktok', 'shazam', 'spotify'):
                         logger.debug(f"Skipping non-music URL: {url}")
                         continue
                     
@@ -2363,11 +2356,11 @@ async def _handle_request(message, private, requested: bool = False):
                         error_msg = f"⚠️ Could not extract song information from: {url}\n\n**Troubleshooting:**\n"
                         if 'list=' in url.lower():
                             error_msg += "• YouTube: Make sure the playlist is public or unlisted and its videos still play\n"
-                        elif 'youtube.com' in url.lower() or 'youtu.be' in url.lower():
+                        elif link_site(url) == 'youtube':
                             error_msg += "• YouTube: Make sure it's a music video (not a livestream or private video)\n• Try a direct video link instead of a shortened URL\n"
-                        elif 'tiktok.com' in url.lower():
+                        elif link_site(url) == 'tiktok':
                             error_msg += "• TikTok: Make sure the video is public and not deleted\n"
-                        elif 'spotify.com' in url.lower():
+                        elif link_site(url) == 'spotify':
                             error_msg += "• Spotify: Make sure it's a direct track, album, or playlist link (not an artist profile)\n"
                         error_msg += "• If the problem persists, contact the admin"
                         await private.reply(error_msg)
@@ -3468,7 +3461,7 @@ async def _send_wrap_ups(now: datetime) -> None:
         return
     members = {}
     for handle, plex_user in DISCORD_TO_PLEX_MAPPING.items():
-        member = _member_for(channel.guild, handle)
+        member = _member_by_account(channel.guild, handle)
         if member is not None:
             members.setdefault(plex_user, member)
     admin = next(iter(DISCORD_TO_PLEX_MAPPING.values()), '')

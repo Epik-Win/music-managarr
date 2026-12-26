@@ -605,13 +605,12 @@ def _sanitize_filename(name: str) -> str:
     """
     if not name:
         return "Unknown"
-    from naming import balanced
+    from naming import balanced, one_folder
     name = balanced(name)
     # Replace problematic characters with underscores
     import re
     name = re.sub(r'[<>:"|?*\\/]', '_', name)
-    name = re.sub(r'\s+', ' ', name).strip()
-    return name or "Unknown"
+    return one_folder(re.sub(r'\s+', ' ', name))
 
 
 LIBRARY_ROOTS = ("albums",)

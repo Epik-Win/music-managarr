@@ -9,6 +9,7 @@ import os
 import requests
 import subprocess
 from typing import Optional, Dict, Any, List, Tuple
+from urllib.parse import urljoin, urlsplit
 
 import covers
 import geo_relay
@@ -16,6 +17,44 @@ from naming import artist_from_channel, song_in_quotes
 
 # Initialize logger at the module level BEFORE defining any functions that use it
 logger = logging.getLogger(__name__)
+
+
+# The sites links are read from, each with its domains.
+LINK_SITES = {
+    'youtube': ('youtube.com', 'youtu.be'),
+    'tiktok': ('tiktok.com',),
+    'instagram': ('instagram.com', 'instagr.am'),
+    'shazam': ('shazam.com',),
+    'spotify': ('spotify.com',),
+}
+MAX_REDIRECTS = 5
+
+
+def link_site(url: str) -> Optional[str]:
+    """The site a link leads to, by its host: one of LINK_SITES, or None. A
+    site's name elsewhere in the address counts for nothing."""
+    try:
+        parts = urlsplit((url or '').strip())
+        host, port = (parts.hostname or '').rstrip('.').lower(), parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ('http', 'https') or parts.username is not None or port not in (None, 80, 443):
+        return None
+    return next((site for site, domains in LINK_SITES.items()
+                 if any(host == d or host.endswith('.' + d) for d in domains)), None)
+
+
+def _get_from(site: str, url: str, headers: Dict[str, str], timeout: float = 20):
+    """Fetch a page of this site, following redirects only while they stay on it."""
+    for _ in range(MAX_REDIRECTS + 1):
+        if link_site(url) != site:
+            raise ValueError(f"the link leaves {site}")
+        response = requests.get(url, headers=headers, timeout=timeout, allow_redirects=False)
+        onward = response.headers.get('Location') if response.status_code in (301, 302, 303, 307, 308) else None
+        if not onward:
+            return response
+        url = urljoin(url, onward)
+    raise ValueError("too many redirects")
 
 
 def normalize_youtube_url(url: str) -> Optional[str]:
@@ -30,7 +69,7 @@ def normalize_youtube_url(url: str) -> Optional[str]:
     Returns:
         Normalized URL or None if format is unrecognizable
     """
-    if not url or not isinstance(url, str):
+    if not url or not isinstance(url, str) or link_site(url) != 'youtube':
         return None
     
     url = url.strip()
@@ -55,13 +94,13 @@ def normalize_youtube_url(url: str) -> Optional[str]:
     # Standard watch URL with v= parameter
     match = re.search(r'[?&]v=([\w-]{11})', url)
     if match:
-        logger.debug(f"🔄 YouTube URL already standard: {url[:60]}...")
-        return url  # Already in standard format
+        video_id = match.group(1)
     
     # youtu.be short URL
-    match = re.search(r'youtu\.be/([\w-]{11})', url)
-    if match:
-        video_id = match.group(1)
+    if not video_id:
+        match = re.search(r'youtu\.be/([\w-]{11})', url)
+        if match:
+            video_id = match.group(1)
     
     # Shorts format: youtube.com/shorts/VIDEO_ID
     if not video_id:
@@ -201,7 +240,7 @@ async def extract_tiktok_metadata(url: str) -> Optional[Dict[str, Any]]:
                 return None
 
         # Resolve short URLs and final page
-        final_resp = requests.get(url, headers=headers, timeout=20, allow_redirects=True)
+        final_resp = _get_from('tiktok', url, headers)
         final_url = final_resp.url
         html = final_resp.text if final_resp.status_code == 200 else ''
 
@@ -309,7 +348,7 @@ async def extract_instagram_metadata(url: str) -> Optional[Dict[str, Any]]:
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         }
         
-        resp = requests.get(url, headers=headers, timeout=20, allow_redirects=True)
+        resp = _get_from('instagram', url, headers)
         if resp.status_code != 200 or not resp.text:
             logger.warning(f"⚠️ Instagram page fetch failed ({resp.status_code}) for: {url}")
             return None
@@ -456,16 +495,17 @@ async def extract_link_metadata(url: str, message_text: str = '') -> Optional[Di
         logger.warning("extract_link_metadata: Invalid or empty URL")
         return None
     url = url.strip()
+    site = link_site(url)
     
     # Normalize YouTube URLs to handle shorts, redirects, and non-standard formats
-    if 'youtube.com' in url or 'youtu.be' in url:
+    if site == 'youtube':
         url = normalize_youtube_url(url)
         if not url:
             logger.warning("Failed to normalize YouTube URL")
             return None
     
     try:
-        if 'youtube.com' in url or 'youtu.be' in url:
+        if site == 'youtube':
             # yt-dlp is sync, so run in thread executor with timeout
             loop = asyncio.get_running_loop()
             timeout = PLAYLIST_TIMEOUT if 'list=' in url else LINK_TIMEOUT
@@ -478,7 +518,7 @@ async def extract_link_metadata(url: str, message_text: str = '') -> Optional[Di
             except asyncio.TimeoutError:
                 logger.error(f"❌ YouTube extraction timeout ({timeout:.0f}s) for: {url}")
                 return None
-        elif 'tiktok.com' in url or 'vt.tiktok.com' in url:
+        elif site == 'tiktok':
             # Add timeout for TikTok extraction
             try:
                 result = await asyncio.wait_for(extract_tiktok_metadata(url), timeout=60.0)
@@ -486,7 +526,7 @@ async def extract_link_metadata(url: str, message_text: str = '') -> Optional[Di
             except asyncio.TimeoutError:
                 logger.error(f"❌ TikTok extraction timeout (60s) for: {url}")
                 return None
-        elif 'instagram.com' in url or 'instagr.am' in url:
+        elif site == 'instagram':
             # Instagram direct metadata extraction
             try:
                 result = await asyncio.wait_for(extract_instagram_metadata(url), timeout=60.0)
@@ -494,7 +534,7 @@ async def extract_link_metadata(url: str, message_text: str = '') -> Optional[Di
             except asyncio.TimeoutError:
                 logger.error(f"❌ Instagram extraction timeout (60s) for: {url}")
                 return None
-        elif 'shazam.com' in url:
+        elif site == 'shazam':
             # shazam is sync, so run in thread executor with timeout
             loop = asyncio.get_running_loop()
             try:
@@ -506,11 +546,7 @@ async def extract_link_metadata(url: str, message_text: str = '') -> Optional[Di
             except asyncio.TimeoutError:
                 logger.error(f"❌ Shazam extraction timeout (30s) for: {url}")
                 return None
-        elif (
-            'open.spotify.com/track/' in url
-            or 'open.spotify.com/playlist/' in url
-            or 'open.spotify.com/album/' in url
-        ):
+        elif site == 'spotify' and re.search(r'/(track|playlist|album)/', urlsplit(url).path):
             # Add timeout for Spotify extraction
             try:
                 result = await asyncio.wait_for(extract_spotify_metadata_web(url), timeout=30.0)
@@ -1280,7 +1316,7 @@ def extract_shazam_metadata(url: str, message_text: str = '') -> Optional[Dict[s
             headers = {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
             }
-            response = requests.get(url, headers=headers, timeout=10)
+            response = _get_from('shazam', url, headers, timeout=10)
             
             logger.debug(f"Shazam page fetch status: {response.status_code}")
             

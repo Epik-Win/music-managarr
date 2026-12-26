@@ -199,9 +199,7 @@ def sanitize_filename(name: str) -> str:
     for char in invalid_chars:
         name = name.replace(char, '_')
     name = name.strip('. ')
-    if len(name) > 200:
-        name = name[:200]
-    return name
+    return name[:200] or "Unknown"
 
 
 

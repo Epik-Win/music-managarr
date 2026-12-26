@@ -35,7 +35,7 @@ import re
 import hashlib
 
 import users
-from naming import parse_artist_field
+from naming import one_folder, parse_artist_field
 import request_history
 from paths import host_to_container as convert_host_path_to_container_path
 from rate_limit import (
@@ -584,8 +584,7 @@ def sanitize_filename(name):
     # Replace path separators and other illegal chars
     name = re.sub(r"[\\/:*?\"<>|]", "-", name)
     # Collapse repeated whitespace
-    name = re.sub(r"\s+", " ", name)
-    return name
+    return one_folder(re.sub(r"\s+", " ", name))
 
 
 def run_discord_request_processor_loop(analyzer_ref, check_interval_seconds=30):

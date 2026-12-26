@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 import os, sys, subprocess, signal, logging, threading, time
 from datetime import timedelta
-import importlib
 import json
-import hashlib
 from pathlib import Path
 
 import cycle_activity
@@ -441,62 +439,7 @@ class MultiUserManager:
                 token_map[admin_username] = admin_token
             logger.info(f"✓ Cached admin server token as '_admin'")
             
-            plex_to_discord = {
-                p.lower(): d
-                for p, d in zip(self.plex_usernames, self.discord_usernames)
-                if p and d
-            }
-
-            def resolve_plex_user(plex_username):
-                if not plex_username:
-                    return None
-
-                lower_username = plex_username.strip().lower()
-
-                try:
-                    return account.user(plex_username)
-                except Exception:
-                    pass
-
-                mapped_discord = plex_to_discord.get(lower_username)
-                if mapped_discord:
-                    try:
-                        return account.user(mapped_discord)
-                    except Exception:
-                        pass
-
-                import difflib
-                best_candidate = None
-                best_score = 0.0
-                for user_obj in account.users() or []:
-                    if user_obj is None:
-                        continue
-                    candidates = [
-                        getattr(user_obj, 'username', '') or '',
-                        getattr(user_obj, 'title', '') or '',
-                        getattr(user_obj, 'email', '') or '',
-                    ]
-                    for candidate in candidates:
-                        if not candidate:
-                            continue
-                        candidate_lower = candidate.strip().lower()
-                        if lower_username == candidate_lower:
-                            return user_obj
-                        if mapped_discord and mapped_discord.strip().lower() == candidate_lower:
-                            return user_obj
-                        if lower_username in candidate_lower or candidate_lower in lower_username:
-                            return user_obj
-                        score = difflib.SequenceMatcher(None, lower_username, candidate_lower).ratio()
-                        if score > best_score:
-                            best_score = score
-                            best_candidate = user_obj
-
-                if best_candidate and best_score >= 0.45:
-                    logger.warning(
-                        f"  ⚠️ Fallback matched Plex username '{plex_username}' to user '{getattr(best_candidate, 'username', None) or getattr(best_candidate, 'title', None)}'"
-                    )
-                    return best_candidate
-                return None
+            home_users = account.users() or []
 
             try:
                 # Get tokens for the configured Plex users (or the users discovered from Plex API)
@@ -508,10 +451,11 @@ class MultiUserManager:
                             continue
                         
                         # Resolve the home user and switch on the Plex server to retrieve their token.
-                        user_obj = resolve_plex_user(plex_username)
+                        user_obj = users.plex_user_named(plex_username, home_users)
                         if user_obj is None:
-                            logger.error(f"  ❌ Could not resolve Plex user '{plex_username}' from Plex Home users")
-                            return False
+                            logger.error(f"  ❌ No Plex user is called exactly '{plex_username}': correct the name in "
+                                         "the user mapping. This user is left out until then")
+                            continue
                         switched_plex = plex.switchUser(user_obj)
                         hu_title = getattr(user_obj, 'title', plex_username)
                         hu_token = getattr(switched_plex, '_token', None)
@@ -776,7 +720,7 @@ class MultiUserManager:
         logger.info(f"🌐 Starting ARL refresh server on port {port}...")
 
         # Inherit the full environment so DATA_DIR, DEEZER_ARL, etc. are available.
-        # ARL_SERVER_SECRET may also be set to protect the submit endpoints.
+        # The paste form works only with an ARL_SERVER_SECRET of the owner's own.
         srv_env = os.environ.copy()
         srv_env["APP_USER_NAME"] = "arl-server"
         srv_env["APP_USER_INDEX"] = "-1"

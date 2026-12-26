@@ -156,7 +156,7 @@ See [discord.md](discord.md) and [downloads.md](downloads.md#deezer-login-arl).
 | `DISCORD_MAIN_CHANNEL` | — | Requests channel id (or name). |
 | `DISCORD_ENABLED` | `true` | |
 | `PORT` | — | ARL page port; the page is off without it. |
-| `ARL_SERVER_SECRET` | `musicai` | Passphrase of the ARL paste form — change it. |
+| `ARL_SERVER_SECRET` | — | Passphrase of the ARL paste form. Without one of your own the form takes nothing. |
 | `ARL_PUBLIC_URL` | — | Public address of the ARL page. |
 | `DISCORD_GUIDE_NOTE` | — | A line added at the end of the pinned guide. |
 | `WRAPPED_PUBLIC_URL`, `WRAPPED_PORT` | — / `8890` | Address of the year in music site, and the port it is served on ([discord.md](discord.md#the-year-in-music)). |

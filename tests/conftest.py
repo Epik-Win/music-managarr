@@ -5,6 +5,7 @@ environment is isolated here — before any test module is imported — rather
 than in a fixture. Without this a stray arl_stale.flag on the developer's
 machine would make every download test block waiting for an ARL refresh.
 """
+import importlib
 import os
 import sys
 import tempfile
@@ -19,6 +20,21 @@ os.environ['DATA_DIR'] = _TEST_DATA_DIR
 os.environ.setdefault('MUSIC_BASE_DIR', os.path.join(_TEST_DATA_DIR, 'music'))
 os.environ.setdefault('WIZARR_MAPPING_FILE', os.path.join(_TEST_DATA_DIR, 'plex_invite_targets.json'))
 os.environ.pop('DISCORD_TO_PLEX_MAPPING_ADMIN', None)
+
+
+# Some test files put stand-ins for these packages where they are missing.
+# Loaded first, the real ones are used whatever order the files run in.
+for _package in ('numpy', 'flask', 'plexapi.server', 'sklearn.preprocessing', 'sklearn.neighbors'):
+    try:
+        importlib.import_module(_package)
+    except ImportError:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def deezer_signed_in():
+    """No test starts with the flag another one raised about Deezer's login."""
+    Path(_TEST_DATA_DIR, 'arl_stale.flag').unlink(missing_ok=True)
 
 
 @pytest.fixture(autouse=True)

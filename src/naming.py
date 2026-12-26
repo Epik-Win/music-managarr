@@ -1,4 +1,5 @@
 """Artist/title string parsing shared by the analyzer and the CLI."""
+import os
 import re
 from typing import List, Tuple
 
@@ -54,6 +55,19 @@ def parse_artist_field(artist_field: str) -> Tuple[str, str]:
 
 
 # ── names that are written: artists, albums, titles, folders ────────────────
+
+def one_folder(name: str) -> str:
+    """The name as a single folder's or file's: never empty, and never "." or
+    "..", which would lead to another folder."""
+    name = re.sub(r"[\x00-\x1f\x7f]+", "", name or "").replace("/", "_").replace("\\", "_").strip()
+    return name if name not in ("", ".", "..") else "Unknown"
+
+
+def is_inside(path: str, root: str) -> bool:
+    """Whether the path lies in the root folder, links followed."""
+    root = os.path.realpath(root)
+    return os.path.commonpath([os.path.realpath(path), root]) == root
+
 
 _OPEN, _CLOSE = "([{", ")]}"
 

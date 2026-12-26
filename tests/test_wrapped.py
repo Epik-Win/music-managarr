@@ -604,7 +604,7 @@ def discord_side(plex, edits, monkeypatch):
     monkeypatch.setattr(discord_bot, 'DISCORD_TO_PLEX_MAPPING', {'robin.disc': 'robin', 'casey.disc': 'casey'})
     monkeypatch.setattr(discord_bot, '_requests_channel', channel)
     monkeypatch.setattr(discord_bot, '_request_thread', thread)
-    monkeypatch.setattr(discord_bot, '_member_for', lambda guild, handle: members.get(handle))
+    monkeypatch.setattr(discord_bot, '_member_by_account', lambda guild, handle: members.get(handle))
     monkeypatch.setattr(discord_bot, 'requester_server', lambda url, user: None)
     monkeypatch.setattr(discord_bot, 'find_music_section', lambda server: None)
     return sent

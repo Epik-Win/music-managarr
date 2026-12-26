@@ -126,3 +126,19 @@ def plex_user_index(plex_user: str, mapping: Dict[str, str]) -> int:
 
 def plex_usernames(mapping: Dict[str, str]) -> List[str]:
     return list(mapping.values())
+
+
+def plex_user_named(name: str, plex_users) -> Optional[object]:
+    """The Plex account with exactly this username or email address (case
+    aside). A managed Home user has neither and goes by the title the home's
+    owner gave them. None when no account, or more than one, is called that: a
+    similar name is somebody else."""
+    want = (name or '').strip().casefold()
+    if not want:
+        return None
+
+    def names(user) -> set:
+        own = {(getattr(user, a, '') or '').strip().casefold() for a in ('username', 'email')} - {''}
+        return own or {(getattr(user, 'title', '') or '').strip().casefold()}
+    found = [user for user in plex_users if user is not None and want in names(user)]
+    return found[0] if len(found) == 1 else None

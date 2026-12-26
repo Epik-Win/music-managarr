@@ -45,7 +45,7 @@ except ImportError:
 import covers
 import geo_relay
 import request_choice
-from naming import artist_from_channel, balanced, song_in_quotes, split_outside_brackets
+from naming import artist_from_channel, balanced, is_inside, one_folder, song_in_quotes, split_outside_brackets
 from rate_limit import (
     APIRateLimiter, get_rate_limiter, is_rate_limit_error, handle_rate_limit,
     with_rate_limit, requests_get_with_limit, run_subprocess_with_limit,
@@ -119,8 +119,8 @@ class LidarrClient:
 
         url = self._build_url(path)
         params = dict(params or {})
-        params['apikey'] = self.api_key
-        headers = {'Accept': 'application/json'}
+        # In a header, not the address: addresses end up in error messages.
+        headers = {'Accept': 'application/json', 'X-Api-Key': self.api_key}
 
         try:
             if method.upper() == 'GET':
@@ -3798,13 +3798,12 @@ class Downloader:
             # A slash cannot appear in a directory name but is fine in a tag,
             # so the tag keeps the real name unless an existing folder under a
             # different spelling is reused — then that spelling wins for both.
-            def as_dir_name(value):
-                return value.replace('/', '_').replace('\\', '_').strip()
-
-            artist_dir = self._existing_dir_match(target_dir, as_dir_name(artist_dir))
-            album_dir = self._existing_dir_match(os.path.join(target_dir, artist_dir), as_dir_name(final_album))
-            album_tag = final_album if album_dir == as_dir_name(final_album) else album_dir
+            artist_dir = self._existing_dir_match(target_dir, one_folder(artist_dir))
+            album_dir = self._existing_dir_match(os.path.join(target_dir, artist_dir), one_folder(final_album))
+            album_tag = final_album if album_dir == one_folder(final_album) else album_dir
             organized_dir = os.path.join(target_dir, artist_dir, album_dir)
+            if not is_inside(organized_dir, target_dir):
+                raise ValueError(f"{artist_dir}/{album_dir} is outside the library")
             os.makedirs(organized_dir, exist_ok=True)
 
             file_title = balanced(self._filename_title(metadata.get('title') or title))
