@@ -25,8 +25,8 @@ sign-in grants. MusicAI only reads the pins with it, never sees a password,
 and checks that the account is the one the listener is known by; any other
 account's access is given back at once. The access is kept in
 `DATA_DIR/pins_access.json`, readable by its owner only. **Stop reading my
-pins** under `/pins` gives it back to Plex and forgets the pins; the listener
-can also remove "MusicAI pins" under *Authorized Devices* in their Plex
+pins** under `/pins` gives it back to Plex and forgets the pins (tried again
+until Plex confirms it); the listener can also remove "MusicAI pins" under *Authorized Devices* in their Plex
 account.
 
 ## How an album is completed

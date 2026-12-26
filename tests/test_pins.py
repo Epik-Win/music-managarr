@@ -62,6 +62,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv('DATA_DIR', str(tmp_path))
     lists = {'ann': [], 'ben': []}
     monkeypatch.setattr(pins, 'everyone', lambda: ['ann', 'ben', 'cai'])
+    monkeypatch.setattr(pins, 'is_owner', lambda user: user == 'ann')
+    monkeypatch.setattr(pins, 'may_read', lambda user: user == 'ben')
     monkeypatch.setattr(pins, 'access_of', lambda user: (user, user) if user in lists else None)
     monkeypatch.setattr(pins, 'read_list', lambda token, account, had_some=False: lists[account])
     monkeypatch.setattr(pins, 'album_tracks', lambda artist, title, present, named: [
@@ -219,7 +221,14 @@ def plex(tmp_path, monkeypatch):
         return NS(status_code=200, raise_for_status=lambda: None, json=lambda: {'authToken': state.token})
     monkeypatch.setattr(pins.requests, 'get', get)
     monkeypatch.setattr(pins.requests, 'post', lambda url, **kw: NS(raise_for_status=lambda: None, json=lambda: {'id': 5, 'code': 'xyz'}))
-    monkeypatch.setattr(pins.requests, 'delete', lambda url, headers=None, timeout=None: state.given_back.append(headers['X-Plex-Token']))
+    state.confirms = True
+
+    def delete(url, headers=None, timeout=None):
+        if not state.confirms:
+            raise pins.requests.ConnectionError('no answer')
+        state.given_back.append(headers['X-Plex-Token'])
+        return NS(status_code=204, raise_for_status=lambda: None)
+    monkeypatch.setattr(pins.requests, 'delete', delete)
     return state
 
 
@@ -237,6 +246,37 @@ def test_somebody_elses_account_is_not_kept(plex, tmp_path):
     plex.token, plex.username = 'cais-token', 'cai'
     assert pins.finish_sign_in(pins.start_sign_in(), 'ben') == 'other'
     assert plex.given_back == ['cais-token'] and 'cais-token' not in (tmp_path / 'pins_access.json').read_text()
+
+
+def test_access_plex_did_not_take_back_is_tried_again_and_never_used(plex, tmp_path):
+    plex.token = 'bens-token'
+    pins.finish_sign_in(pins.start_sign_in(), 'ben')
+    plex.confirms = False
+    assert pins.forget('ben') is False and not pins.may_read('ben') and pins.access_of('ben') is None
+    plex.confirms = True
+    assert pins.give_back() is True and plex.given_back == ['bens-token']
+    assert 'bens-token' not in (tmp_path / 'pins_access.json').read_text()
+
+
+def test_leave_taken_back_while_the_list_was_read_is_respected(home, monkeypatch):
+    home.lists['ben'] = [item('album', 10, 'Quiet Harbor', 'Sora Vale', 'plex://album/q')]
+    pins.sync(LIBRARY, SERVER, now=1000)
+    monkeypatch.setattr(pins, 'may_read', lambda user: False)      # pressed "stop" meanwhile
+    assert pins.sync(LIBRARY, SERVER, now=2000)['gone'] == 1 and 'ben' not in pins.load()
+
+
+def test_an_unreadable_mapping_or_file_never_means_nothing_is_pinned(home, monkeypatch):
+    home.lists['ann'] = [item('album', 10, 'Quiet Harbor', 'Sora Vale', 'plex://album/q')]
+    pins.sync(LIBRARY, SERVER, now=1000)
+    monkeypatch.setattr(pins, 'everyone', lambda: [])
+    assert pins.sync(LIBRARY, SERVER, now=2000) == {'new': 0, 'gone': 0} and pins.references()[0] == {'10'}
+    monkeypatch.setattr(pins, 'everyone', lambda: ['ann'])
+    (home.folder / 'pins.json').write_text('{broken')
+    with pytest.raises(ValueError):
+        pins.kept_by()
+    with pytest.raises(ValueError):
+        pins.sync(LIBRARY, SERVER, now=3000)
+    assert (home.folder / 'pins.json').read_text() == '{broken'
 
 
 # -- the background run ----------------------------------------------------------------

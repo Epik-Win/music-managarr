@@ -3390,11 +3390,13 @@ class _PinsAccess(discord.ui.View):
     async def stop(self, interaction: discord.Interaction, _button: discord.ui.Button):
         import pins
         await interaction.response.defer(ephemeral=True)
-        await asyncio.to_thread(pins.forget, self.plex_user)
+        confirmed = await asyncio.to_thread(pins.forget, self.plex_user)
         logger.info("📌 A listener no longer lets their pins be read")
         await interaction.edit_original_response(
-            content="Done: MusicAI gave its access back to Plex and forgot your pins. `/pins` allows it again.",
-            embed=None, view=None)
+            content="Done: MusicAI gave its access back to Plex and forgot your pins. `/pins` allows it again." if confirmed
+            else "MusicAI forgot your pins and no longer reads them, but Plex didn't confirm that the access is gone. "
+                 "It is tried again by itself; to be sure now, remove **MusicAI pins** in your Plex account under "
+                 "*Authorized Devices*.", embed=None, view=None)
 
 
 async def _wait_for_pins_access(interaction: discord.Interaction, sign_in: dict, plex_user: str) -> None:

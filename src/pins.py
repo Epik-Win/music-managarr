@@ -87,12 +87,16 @@ def _path(name: str) -> str:
 
 
 def _load(name: str) -> dict:
+    """A file that is there but can't be read is an error, never "nothing is
+    pinned": the library review would delete what is."""
     try:
         with open(_path(name), encoding='utf-8') as fh:
             data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{name} holds no pins")
+    return data
 
 
 @contextmanager
@@ -161,30 +165,44 @@ def finish_sign_in(sign_in: dict, plex_user: str) -> str:
     person = _account(token)
     theirs = SimpleNamespace(username=person.get('username'), email=person.get('email'), title='')
     if users.plex_user_named(plex_user, [theirs]) is None:
-        _give_back(token)
+        with _editing('pins_access.json') as data:
+            data.setdefault('_returned', []).append(token)
+        give_back()
         return 'other'
     with _editing('pins_access.json') as data:
         data[plex_user] = {'token': token, 'uuid': person['uuid'], 'since': time.time()}
     return 'allowed'
 
 
-def _give_back(token: str) -> None:
-    try:
-        requests.delete(f'{PLEX}/users/signout', headers=_headers(token), timeout=20)
-    except requests.RequestException as exc:
-        logger.warning(f"Plex access not given back: {type(exc).__name__}")
+def give_back() -> bool:
+    """Sign out of every access that was withdrawn; True once Plex confirmed
+    them all. One it didn't confirm is kept for the next try and used for
+    nothing else."""
+    left = []
+    for token in _load('pins_access.json').get('_returned', []):
+        try:
+            answer = requests.delete(f'{PLEX}/users/signout', headers=_headers(token), timeout=20)
+            if answer.status_code != 401:              # 401: it is no access any more
+                answer.raise_for_status()
+        except requests.RequestException as exc:
+            logger.warning(f"Plex access not given back yet: {type(exc).__name__}")
+            left.append(token)
+    with _editing('pins_access.json') as data:
+        data['_returned'] = left
+    return not left
 
 
 def forget(plex_user: str) -> bool:
-    """The listener no longer lets their pins be read."""
+    """The listener no longer lets their pins be read. Whether Plex confirmed
+    that the access is gone."""
     with _editing('pins_access.json') as data:
         access = data.pop(plex_user, None)
+        if access:
+            data.setdefault('_returned', []).append(access['token'])
     with editing() as data:
         data.pop(plex_user, None)
         data.pop('_monitored', None)
-    if access:
-        _give_back(access['token'])
-    return bool(access)
+    return give_back()
 
 
 def everyone() -> List[str]:
@@ -333,6 +351,11 @@ def sync(section, server: str, lidarr_for: Callable[[str], Optional[object]] = l
     now = now or time.time()
     result = {'new': 0, 'gone': 0}
     names = everyone()
+    if not names:                                              # the user mapping can't be read
+        logger.warning("📌 Nobody in the user mapping: the pins stay as they are")
+        return result
+    if _load('pins_access.json').get('_returned'):
+        give_back()
     for user in names:
         try:
             access = access_of(user)
@@ -340,9 +363,12 @@ def sync(section, server: str, lidarr_for: Callable[[str], Optional[object]] = l
         except Exception as exc:
             logger.warning(f"Pins of one listener not read: {type(exc).__name__}")
             access, items = True, None
-        if access is None:
-            continue
         with editing() as data:
+            if not is_owner(user) and not may_read(user):      # never allowed, or taken back just now
+                result['gone'] += bool(data.pop(user, None))
+                continue
+            if access is None:
+                continue
             me = data.setdefault(user, {'pins': {}})
             me['readable'] = items is not None
             if items is None:

@@ -902,7 +902,11 @@ def from_plex(user: str, songs: Sequence[Song], admin_server, section, is_admin:
     kept = own_playlist_songs(user_server) if user_server is not None else set()
     rated_artists = artist_ratings(user_section) if user_section is not None else {}
     import pins
-    pinned_albums, pinned_artists = pins.references(user)
+    try:
+        pinned_albums, pinned_artists = pins.references(user)
+    except (OSError, ValueError) as exc:
+        logger.warning(f"Pins not read: {exc}")
+        pinned_albums, pinned_artists = set(), set()
     for s in songs:
         if s.album_ref in pinned_albums and not s.album_rating:
             s.album_rating = PINNED_RATING
