@@ -1,5 +1,6 @@
 """What listeners pin in Plexamp: a pinned album is completed, a pinned
-artist's whole catalogue is downloaded.
+artist's whole catalogue is downloaded, a pinned playlist grows by a song a
+night (pinned_playlists.py).
 
 Plexamp 4.75 and later pins albums, artists, playlists and more to the top of
 its Home. Plex keeps each listener's pins in their plex.tv account, as the
@@ -34,7 +35,7 @@ album or artist counts as rated 5★. Unpinned, its waiting songs are dropped,
 Lidarr stops looking, and the songs already here are judged like any other.
 
 A list that can't be read changes nothing: only an answer from Plex says that
-a pin is gone. Pinned playlists, songs and stations are left alone.
+a pin is gone. Pinned songs and stations are left alone.
 
 Kept in DATA_DIR/pins.json; the access listeners gave, in
 DATA_DIR/pins_access.json, readable by its owner only.
@@ -77,7 +78,7 @@ LIDARR_HEAD_START_HOURS = _env_int('PINS_LIDARR_HOURS', 24)
 AGAIN_HOURS = 24
 MONITORING_HOURS = 6
 MAX_TRIES = 3
-KINDS = ('album', 'artist')
+KINDS = ('album', 'artist', 'playlist')
 
 
 # -- files ---------------------------------------------------------------------------
@@ -250,13 +251,19 @@ def read_list(token: str, account: str, had_some: bool = False) -> Optional[List
 
 
 def pinned_music(items: Iterable[dict], server: str) -> Dict[str, dict]:
-    """{id: pin} of the pinned albums and artists of this server."""
+    """{id: pin} of the pinned albums, artists and playlists of this server."""
     out = {}
     for item in items:
         if not isinstance(item, dict) or item.get('type') not in KINDS or item.get('radio'):
             continue
         # The server's id alone, or as server://<id>/...
         if server not in str(item.get('source') or '').split('/') or not item.get('ratingKey'):
+            continue
+        if item['type'] == 'playlist':
+            if item.get('playlistType') in (None, 'audio'):
+                out[f"playlist:{item['ratingKey']}"] = {
+                    'type': 'playlist', 'artist': '', 'album': '', 'title': item.get('title') or '', 'guid': '',
+                    'key': str(item['ratingKey']), 'pinned': item.get('addedAt') or 0}
             continue
         album = item['type'] == 'album'
         artist = (item.get('parentTitle') if album else item.get('title')) or ''
@@ -329,6 +336,10 @@ def missing_of_artist(section, pin: dict, lidarr=None, root_folder: str = '', no
     return dict(out, songs=lacking, total=len(titles) + len(lacking))
 
 
+def _name(pin: dict) -> str:
+    return pin.get('title') or pin['album'] or pin['artist']
+
+
 def song_key(song: dict) -> str:
     return f"{norm(song.get('artist'))}|{norm(song.get('title'))}"
 
@@ -378,14 +389,14 @@ def sync(section, server: str, lidarr_for: Callable[[str], Optional[object]] = l
             for pin_id in [i for i in me['pins'] if i not in current]:
                 gone = me['pins'].pop(pin_id)
                 result['gone'] += 1
-                logger.info(f"📌 No longer pinned: {gone['album'] or gone['artist']}")
+                logger.info(f"📌 No longer pinned: {_name(gone)}")
             for pin_id, pin in current.items():
                 if pin_id in me['pins']:
                     me['pins'][pin_id].update({k: v for k, v in pin.items() if k != 'key'})
                 else:
                     me['pins'][pin_id] = pin
                     result['new'] += 1
-                    logger.info(f"📌 Newly pinned {pin['type']}: {pin['album'] or pin['artist']}")
+                    logger.info(f"📌 Newly pinned {pin['type']}: {_name(pin)}")
     with editing() as data:                                    # somebody no longer in the mapping
         for user in [u for u in data if not u.startswith('_') and u not in names]:
             del data[user]
@@ -393,6 +404,8 @@ def sync(section, server: str, lidarr_for: Callable[[str], Optional[object]] = l
 
     for user, me in load().items():
         for pin_id, pin in me['pins'].items():
+            if pin['type'] == 'playlist':
+                continue
             head_start_over = pin.get('looked', 0) < pin.get('lidarr_until', 0) <= now
             if 'looked' in pin and now - pin['looked'] < AGAIN_HOURS * 3600 and not head_start_over:
                 continue
@@ -400,14 +413,14 @@ def sync(section, server: str, lidarr_for: Callable[[str], Optional[object]] = l
                 found = (missing_of_album(section, pin) if pin['type'] == 'album'
                          else missing_of_artist(section, pin, lidarr_for(user), root_folder, now))
             except (Unavailable, requests.RequestException) as exc:
-                logger.warning(f"📌 {pin['album'] or pin['artist']}: looked at again later ({str(exc)[:120]})")
+                logger.warning(f"📌 {_name(pin)}: looked at again later ({str(exc)[:120]})")
                 continue
             with editing() as data:
                 mine = data.get(user, {}).get('pins', {}).get(pin_id)
                 if mine is not None:
                     _merge(mine, found, now)
                     waiting = sum(s['status'] == 'waiting' for s in mine['songs'].values())
-                    logger.info(f"📌 {pin['album'] or pin['artist']}: {mine['here']} song(s) here, {waiting} to get")
+                    logger.info(f"📌 {_name(pin)}: {mine['here']} song(s) here, {waiting} to get")
     return result
 
 
@@ -480,7 +493,7 @@ def settled(user: str, pin_id: str, key: str, ok: bool) -> None:
 
 def references(user: Optional[str] = None) -> Tuple[Set[str], Set[str]]:
     """Plex keys of the pinned (albums, artists), of one listener or of all."""
-    out: Dict[str, Set[str]] = {'album': set(), 'artist': set()}
+    out: Dict[str, Set[str]] = {kind: set() for kind in KINDS}
     for name, me in load().items():
         if user is None or name.casefold() == user.casefold():
             for pin in me['pins'].values():
@@ -491,14 +504,23 @@ def references(user: Optional[str] = None) -> Tuple[Set[str], Set[str]]:
 def kept_by() -> Callable[[object], bool]:
     """Whether a Plex track belongs to something pinned."""
     albums, artists = references()
+    songs = {key for me in load().values() for pin in me['pins'].values() for key in pin.get('kept', [])}
     return lambda track: (str(getattr(track, 'parentRatingKey', '')) in albums
-                          or str(getattr(track, 'grandparentRatingKey', '')) in artists)
+                          or str(getattr(track, 'grandparentRatingKey', '')) in artists
+                          or str(getattr(track, 'ratingKey', '')) in songs)
 
 
 def summary(user: str, now: Optional[float] = None) -> List[dict]:
-    """The listener's pins: {'type', 'name', 'here', 'to_get', 'got', 'failed', 'note', 'lidarr'}."""
+    """The listener's pins: {'type', 'name', 'here', 'to_get', 'got', 'failed', 'note', 'lidarr'},
+    and of a playlist {'type', 'name', 'looked', 'note', 'home', 'grown', 'last'}."""
     now, out = now or time.time(), []
     for pin in sorted(load().get(user, {}).get('pins', {}).values(), key=lambda p: (p['type'], -p.get('pinned', 0))):
+        if pin['type'] == 'playlist':
+            grown = pin.get('grown', [])
+            out.append({'type': 'playlist', 'name': _name(pin), 'looked': 'looked' in pin, 'note': pin.get('note', ''),
+                        'home': pin.get('home') if pin.get('separate') else '', 'grown': len(grown),
+                        'last': f"{grown[-1]['artist']} – {grown[-1]['title']}" if grown else ''})
+            continue
         states = [s['status'] for s in pin.get('songs', {}).values()]
         out.append({'type': pin['type'], 'name': f"{pin['album']} — {pin['artist']}" if pin['album'] else pin['artist'],
                     'looked': bool(pin.get('looked')), 'here': pin.get('here', 0), 'to_get': states.count('waiting'),

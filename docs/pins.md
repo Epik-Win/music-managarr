@@ -1,15 +1,16 @@
-# Pins: complete an album, get an artist's catalogue
+# Pins: complete an album, get an artist's catalogue, grow a playlist
 
 Plexamp (4.75 and later) pins things to the top of its Home: open an album or
 artist, tap **⋯** and choose **Pin to Home**. MusicAI reads those pins
-(`pins.py`) and acts on two kinds:
+(`pins.py`) and acts on three kinds:
 
 | Pinned | What happens |
 |---|---|
 | An album | The songs it lacks are downloaded. |
 | An artist | Everything they released is downloaded: albums, EPs and singles, and new ones as they come. |
+| A playlist | It gets one new song a night that sounds like it, and its songs are kept. |
 
-Pinned songs, playlists and stations are left alone.
+Pinned songs and stations are left alone.
 
 `/pins` in Discord shows what you have pinned and how far each one is.
 
@@ -61,11 +62,42 @@ Pinned albums go before pinned artists, and the pin with the fewest downloads
 goes next, so a long catalogue holds nobody up. Everything waits while less
 than `PINS_MIN_FREE_GB` (50) is free.
 
+## How a playlist grows
+
+Once a day, from `PINNED_PLAYLIST_HOUR` (3) on, each pinned playlist gets one
+song the library doesn't have (`pinned_playlists.py`). A newly pinned one gets
+its first at once.
+
+**Which song.** Eight songs of the playlist, by different artists and other
+ones every day, are looked up in YouTube Music's song radio and Deezer's
+artist radio. The song most of them lead to is downloaded; when it can't be
+found, the next one, three at most. Left out are blacklisted songs, artists
+the listener rates low or keeps skipping, the last three artists added, and
+live, sped-up and other versions.
+
+**Where it goes.**
+
+| Pinned playlist | New songs go in |
+|---|---|
+| One MusicAI made: an AI playlist, a copy of a linked one, "You Might Like", "Picked for You", "Trending Now for You" | The playlist itself, at the end. |
+| One you made, or a smart playlist | A playlist of their own, "More like *name*". Yours is never changed. |
+| Delete, Fix Metadata, Manual Fix, Soon to go, Are You Sure? | Nowhere: MusicAI works with these. |
+
+The song appears once Plex has scanned it. Take it out again and it never
+comes back, nor does anything by its artist in that playlist. A song MusicAI
+added is on probation like every pick, and says nothing about your taste until
+you listen to it. Pin a "More like" playlist by itself and it grows from its
+own songs.
+
+**What is kept.** While a playlist is pinned the library review deletes none
+of its songs. Smart playlists, and the ones whose songs come and go by
+themselves, keep nothing.
+
 ## What else a pin does
 
 - **Its songs stay.** While an album or artist is pinned, the library review
   deletes none of its songs. The admin's Delete playlist still does.
-- **It counts in your taste.** An album or artist you pinned and haven't rated
+- **It counts in your taste.** A pinned playlist changes nothing here. An album or artist you pinned and haven't rated
   counts as one you rated 5★ ([taste.md](taste.md)).
 
 Unpinning stops the downloads and Lidarr. The songs already here stay, and are

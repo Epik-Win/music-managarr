@@ -79,15 +79,16 @@ LIBRARY = Section(Album(10, 'Sora Vale', 'Quiet Harbor', ['Low Tide'], 'plex://a
                   Artist(20, 'Ilo Marsh', ['Low Tide', 'Snow'], 'plex://artist/i'))
 
 
-def test_only_albums_and_artists_of_this_server_count():
+def test_only_albums_artists_and_playlists_of_this_server_count():
     found = pins.pinned_music([
         item('album', 10, 'Quiet Harbor', 'Sora Vale', 'plex://album/q'), item('artist', 20, 'Ilo Marsh', guid='plex://artist/i'),
-        item('playlist', 30, 'Road Trip'), item('album', 40, 'Elsewhere', 'X', server='other'),
+        item('playlist', 30, 'Road Trip'), item('playlist', 31, 'Films', playlistType='video'), item('track', 32, 'Low Tide'), item('album', 40, 'Elsewhere', 'X', server='other'),
         item('artist', 50, 'A Station', radio=True), {'type': 'album'}, 'rubbish'], SERVER)
     longer = item('album', 10, 'Quiet Harbor', 'Sora Vale', 'plex://album/q', server=f'server://{SERVER}/com.plexapp.plugins.library')
     assert list(pins.pinned_music([longer], SERVER)) == ['plex://album/q']
     assert {k: (p['type'], p['artist'], p['album']) for k, p in found.items()} == {
-        'plex://album/q': ('album', 'Sora Vale', 'Quiet Harbor'), 'plex://artist/i': ('artist', 'Ilo Marsh', '')}
+        'plex://album/q': ('album', 'Sora Vale', 'Quiet Harbor'), 'plex://artist/i': ('artist', 'Ilo Marsh', ''),
+        'playlist:30': ('playlist', '', '')}
 
 
 def test_a_pinned_album_wants_the_songs_it_lacks(home):

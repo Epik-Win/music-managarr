@@ -37,8 +37,8 @@ def _names() -> Dict[str, str]:
 TEXTS = {
     'trending': "New songs for you from the charts and popular playlists. "
                 "Each one stays here until you have listened to it.",
-    'similar': "New songs picked for your taste: like the ones you love, your favourite artists' new "
-               "releases, missing songs of albums you like. Each one stays here until you have listened to it.",
+    'similar': "New songs picked for your taste: like the ones you love, "
+               "missing songs of albums you like. Each one stays here until you have listened to it.",
     'for_you': "Songs already in the library that you haven't heard yet and that sound like the ones you love. "
                "Each one stays until you listen to it; new picks take the free places every day.",
     'soon_to_go': "Songs the listeners here didn't take to: the first to leave when space runs out. "
@@ -69,6 +69,10 @@ def text_for(title: str, copied_from: str = '') -> Optional[str]:
         words = title[len(ai_playlist.PREFIX):].strip()
         return (f'Made by the AI from the words "{words}", with songs already in the library. '
                 f'Type /ai_playlist with the same words again for a fresh version.')
+    import pinned_playlists
+    more = pinned_playlists.text_for(title)
+    if more:
+        return more
     if copied_from:
         source = _source(copied_from)
         return (f"A copy of the {source + ' ' if source else ''}playlist you sent on Discord, "

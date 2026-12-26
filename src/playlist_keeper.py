@@ -266,7 +266,7 @@ def settle(servers_for, section, now: Optional[float] = None) -> int:
                 if after is not None or entry["after"] is None:
                     playlist.moveItem(track, after=after)   # else it stays last
                 placed += 1
-                logger.info(f"📋 Put {track.title} back in {entry['user']}'s '{entry['playlist']}'")
+                logger.info(f"📋 Put {track.title} in {entry['user']}'s '{entry['playlist']}'")
             except Exception as exc:
                 logger.warning(f"Could not put {entry['path']} in {entry['user']}'s '{entry['playlist']}': {exc}")
                 left.append(entry)

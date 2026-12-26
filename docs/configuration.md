@@ -62,7 +62,9 @@ See [taste.md](taste.md).
 | `TASTE_SEEDS` | `25` | Loved songs the picks start from. |
 | `TASTE_MIN_FIT` | `0.35` | Score (0–1) a candidate needs to be downloaded. |
 | `TASTE_PICKS_PER_ARTIST` | `2` | Songs per artist a cycle picks at most, across all sources. |
-| `ENABLE_PINS` | `true` | Complete pinned albums and download pinned artists' catalogues ([pins.md](pins.md)). |
+| `ENABLE_PINS` | `true` | Complete pinned albums, download pinned artists' catalogues and grow pinned playlists ([pins.md](pins.md)). |
+| `PINNED_PLAYLIST_HOUR` | `3` | The hour (0-23) from which each pinned playlist gets its new song of the day. |
+| `MORE_LIKE_PREFIX` | `More like ` | What the playlist beside a pinned one is called, before its name. |
 | `PINS_CHECK_MINUTES` | `15` | How often everybody's pins are read. |
 | `PINNED_ARTIST_SONGS` | `500` | Songs of a pinned artist MusicAI itself gets at most. |
 | `PINS_LIDARR_HOURS` | `24` | Head start Lidarr has with a pinned artist. |

@@ -102,7 +102,7 @@ scores are fresh:
    Disk space is looked at every night, cycles or not (`--when start`), so a
    disk filled by requests or Lidarr doesn't wait for the next cycle.
 
-**Pinned.** The songs of an album or artist somebody has pinned in Plexamp
+**Pinned.** The songs of an album, artist or playlist somebody has pinned in Plexamp
 ([pins.md](pins.md)) are deleted in neither step, as long as it is pinned.
 
 **Albums.** Albums people like are kept whole when possible. In both steps

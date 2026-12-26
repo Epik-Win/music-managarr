@@ -58,7 +58,8 @@ follows from that:
   new picks take the place of the others.
 - **Pins.** Pin an album in Plexamp and the songs it lacks are downloaded; pin
   an artist and their whole catalogue is, new releases included. Lidarr
-  searches first, MusicAI gets what is left. Nothing pinned is ever deleted by
+  searches first, MusicAI gets what is left. Pin a playlist and it gets one new
+  song a night that sounds like it. Nothing pinned is ever deleted by
   the library review. `/pins` shows how far each pin is. See
   [docs/pins.md](docs/pins.md).
 - **Followed Spotify playlists.** `/follow_playlist` with a public Spotify
@@ -316,7 +317,7 @@ python3 album_artist_merger.py [--pass lidarr|songs|plex|…] [--artist NAME] [-
 | `delete_playlist.py`, `one_star_watcher.py` | The admin's Delete playlist; the admin's one-star deletions. |
 | `geo_relay.py`, `spotify_web.py`, `rate_limit.py` | Region locks; Spotify without its API; API rate limits. |
 | `ai_playlist_memory.py` | The AI playlists MusicAI made, and the ones their owner deleted: those count against the owner's taste and steer their next AI playlists. |
-| `pins.py`, `lidarr_artists.py`, `discography.py` | What listeners pin in Plexamp and what it lacks; Lidarr monitoring the pinned artists only; an album's songs and an artist's catalogue. |
+| `pins.py`, `pinned_playlists.py`, `lidarr_artists.py`, `discography.py` | What listeners pin in Plexamp and what it lacks; the new song a night for a pinned playlist; Lidarr monitoring the pinned artists only; an album's songs and an artist's catalogue. |
 | `followed_playlists.py` | The Spotify playlists each listener follows, and which of their songs are downloaded. |
 | `are_you_sure.py` | A listener's "Are You Sure?" playlist: songs whose stars their listening has contradicted for a long time. |
 | `playlist_info.py` | Every playlist MusicAI makes says in its description what it is and how long its songs stay. |

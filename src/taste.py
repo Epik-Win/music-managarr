@@ -805,6 +805,7 @@ def automatic_playlists() -> Set[str]:
 def own_playlist_songs(server) -> Set[str]:
     """Plex keys of the songs in the playlists the user made themselves (not
     MusicAI's own, not AI playlists, not smart playlists)."""
+    import pinned_playlists
     automatic = automatic_playlists()
     prefix = os.environ.get('AI_PLAYLIST_PREFIX', 'AI: ')
     keys: Set[str] = set()
@@ -812,7 +813,8 @@ def own_playlist_songs(server) -> Set[str]:
         for pl in server.playlists():
             if getattr(pl, 'playlistType', 'audio') != 'audio' or getattr(pl, 'smart', False):
                 continue
-            if pl.title in automatic or (prefix and pl.title.startswith(prefix)):
+            if pl.title in automatic or (prefix and pl.title.startswith(prefix)) \
+                    or pl.title.startswith(pinned_playlists.PREFIX):
                 continue
             keys |= {str(item.ratingKey) for item in pl.items()}
     except Exception as exc:
@@ -907,6 +909,10 @@ def from_plex(user: str, songs: Sequence[Song], admin_server, section, is_admin:
     except (OSError, ValueError) as exc:
         logger.warning(f"Pins not read: {exc}")
         pinned_albums, pinned_artists = set(), set()
+    else:
+        import pinned_playlists
+        added = pinned_playlists.added_files(user)
+        kept -= {s.key for s in songs if s.path and os.path.normpath(s.path) in added}
     for s in songs:
         if s.album_ref in pinned_albums and not s.album_rating:
             s.album_rating = PINNED_RATING
