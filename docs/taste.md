@@ -197,6 +197,52 @@ song downloaded today can be picked from tomorrow on.
 Sonic analysis needs Plex Pass and the library's "sonic analysis" setting.
 Without it, Picked for You stays empty and the downloads work as above.
 
+## Explore Different Taste
+
+Every other pick follows what a listener already loves, so a kind of music
+they never gave a chance would stay away for good. **Explore Different Taste**
+(`explore.py`) gives it one: a small playlist on each listener's own account,
+of `EXPLORE_SIZE` (12) songs they have never heard, from kinds of music they
+have hardly tried.
+
+**Which kinds.** Fourteen kinds, finer than the taste groups: jazz, blues,
+country, folk, Latin, reggae, world music, vocal classics, soul and R&B,
+soundtracks, classical, electronic, rap, pop and rock. For each, MusicAI counts
+the songs the listener tried and the ones they took to:
+
+| The listener | The kind |
+|---|---|
+| likes 20 of its songs, or enough for a taste group | is theirs already; the other playlists serve it |
+| tried 8 of its songs or more and took to fewer than about 3 in 10 | is left alone |
+| anything else | is open: the ones they took to so far come first, with a bonus for how little they were tried |
+
+Religious, holiday, children's and spoken recordings are never offered.
+
+**Which songs.** Two rankings are added up: how much a song sounds like the
+ones they love (sonic analysis, looking twice as far as Picked for You) or is
+by an artist they like, and how well known it is (Plex's listener count).
+Personal picks alone are often odd examples of their kind, well-known ones
+alone often far from the listener; the mix is easier to get into. A song that is
+half of a kind they already like comes later than one that is wholly new to
+them, and a song far down both rankings is not offered at all: a kind with few
+good ones leaves its places to the next. Artists they turned down, live versions and remixes are left out.
+
+**How it fills.** Four kinds at a time, three songs of each at most, one per
+artist. The songs come from the library, except one place that goes to a song
+it doesn't have: from `PINNED_PLAYLIST_HOUR` (3) on, one a night is downloaded,
+of a different kind each time. The songs they took to in that kind lead to it,
+through YouTube Music's and Deezer's radios, and Deezer must list it as that
+kind. It is on probation like every pick.
+
+A song stays until they have listened to it, and a full playlist gets nothing
+new, so nothing is downloaded for a playlist nobody plays.
+
+**How it learns.** The songs in it are judged like any other. Those heard
+through make their kind come first; those skipped, or taken out unheard, make
+way for another. A song taken out never comes back, nor does its artist. Once a
+kind is theirs, their cycles and Picked for You take over, and the next kind
+moves in.
+
 ## Are You Sure?
 
 Stars are what a listener says; their listening is what they do

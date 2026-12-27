@@ -22,6 +22,8 @@ Once a day it:
 5. Deletes every song in the admin's "Delete" playlist (delete_playlist.py).
 6. Tops up each user's "Picked for You" playlist: library songs they haven't
    heard that sound like the ones they love (taste.py).
+   Tops up their "Explore Different Taste" playlist too: songs of kinds of
+   music they have hardly tried (explore.py).
 7. Makes a user's "Are You Sure?" playlist when their stars and their
    listening disagree about several songs, for a long time (are_you_sure.py).
 8. Gives every playlist MusicAI made a description of what it is
@@ -68,6 +70,7 @@ MERGE_KEY = '__album_merge__'
 DELETE_KEY = '__delete_playlist__'
 LYRICS_KEY = '__lyrics__'
 FOR_YOU_KEY = '__picked_for_you__'
+EXPLORE_KEY = '__explore__'
 INFO_KEY = '__playlist_info__'
 SURE_KEY = '__are_you_sure__'
 
@@ -322,27 +325,39 @@ def lyrics_if_due(admin_plex, plex_section: str, interval: int) -> None:
 
 
 def picked_for_you_if_due(admin_plex, mapping, plex_section: str, interval: int) -> None:
-    """Once per interval: every user's "Picked for You" playlist, made on their
-    own account from their own plays and ratings (taste.refresh_for_you)."""
+    """Once per interval: every user's "Picked for You" and "Explore Different
+    Taste" playlists, made on their own account from their own plays and
+    ratings (taste.refresh_for_you, explore.refresh). Each user is read once
+    for both."""
+    import explore
     import taste
-    if not taste.for_you_enabled():
-        return
     now = datetime.now(timezone.utc)
-    if not is_due(FOR_YOU_KEY, now, interval):
+    jobs = [(key, name, make) for key, on, name, make in (
+        (FOR_YOU_KEY, taste.for_you_enabled(), taste.for_you_playlist_name(), taste.refresh_for_you),
+        (EXPLORE_KEY, explore.enabled(), explore.playlist_name(), explore.refresh)) if on and is_due(key, now, interval)]
+    if not jobs:
         return
     names = users.plex_usernames(mapping)
     try:
         for username in names:
             server = _server_for(admin_plex, names, username)
             if server is None:
-                logger.info(f"🎯 No Plex connection as '{username}': their '{taste.for_you_playlist_name()}' waits")
+                logger.info(f"🎯 No Plex connection as '{username}': {' and '.join(repr(name) for _k, name, _m in jobs)} wait")
                 continue
+            admin = username == names[0]
             try:
-                taste.refresh_for_you(admin_plex, server, plex_section, username, is_admin=username == names[0])
+                read = taste.read_listener(admin_plex, server, plex_section, username, admin)
             except Exception as exc:
-                logger.warning(f"'{taste.for_you_playlist_name()}' failed for '{username}': {exc}")
+                logger.warning(f"The taste of '{username}' was not read: {exc}")
+                continue
+            for _key, name, make in jobs:
+                try:
+                    make(admin_plex, server, plex_section, username, is_admin=admin, read=read)
+                except Exception as exc:
+                    logger.warning(f"'{name}' failed for '{username}': {exc}")
     finally:
-        write_last_run(FOR_YOU_KEY, now)
+        for key, _name, _make in jobs:
+            write_last_run(key, now)
 
 
 def playlist_info_if_due(admin_plex, mapping, interval: int) -> None:

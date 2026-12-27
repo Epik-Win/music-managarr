@@ -796,10 +796,11 @@ def nearest(server, ref: str, limit: int, max_distance: float) -> List[Tuple[str
 def automatic_playlists() -> Set[str]:
     """Playlists MusicAI makes and fills itself: their songs say nothing of
     what the user chose."""
+    import explore
     import playlist_keeper
     return playlist_keeper.kept_by_musicai() | {
         os.environ.get('TRENDING_PLAYLIST_NAME', 'Trending Now for You'),
-        os.environ.get('SIMILAR_PLAYLIST_NAME', 'You Might Like'), for_you_playlist_name()}
+        os.environ.get('SIMILAR_PLAYLIST_NAME', 'You Might Like'), for_you_playlist_name(), explore.playlist_name()}
 
 
 def own_playlist_songs(server) -> Set[str]:
@@ -1331,26 +1332,35 @@ def picked_for_you(p: Profile, neighbours: Callable[[str], List[Tuple[str, float
     return chosen
 
 
-def song_neighbours(server, limit: int = 40) -> Callable[[str], List[Tuple[str, float]]]:
+def song_neighbours(server, limit: int = 40,
+                    max_distance: float = SONIC_DISTANCE) -> Callable[[str], List[Tuple[str, float]]]:
     def near(key: str) -> List[Tuple[str, float]]:
-        return [(k, d) for kind, _t, k, d in nearest(server, key, limit, SONIC_DISTANCE) if kind == 'track']
+        return [(k, d) for kind, _t, k, d in nearest(server, key, limit, max_distance) if kind == 'track']
     return near
 
 
+def read_listener(admin_server, server, section_name: str, user: str, is_admin: bool,
+                  now: Optional[float] = None) -> Tuple[Dict[str, object], Profile]:
+    """({Plex key: track} as the user sees the library, their profile), for the
+    playlists made from it."""
+    section = server.library.section(section_name)
+    tracks = {str(t.ratingKey): t for t in section.searchTracks()}
+    songs = [s for s in (song_from_plex(t) for t in tracks.values()) if s]
+    return tracks, from_plex(user, songs, admin_server, admin_server.library.section(section_name), is_admin,
+                             now=now, artists=False, user_server=server, user_section=section)
+
+
 def refresh_for_you(admin_server, server, section_name: str, user: str, is_admin: bool,
-                    now: Optional[float] = None) -> int:
+                    now: Optional[float] = None, read: Optional[tuple] = None) -> int:
     """Top up one user's "Picked for You" playlist on their own account
     (`server`, their connection): library songs they have never played that
     sound like their loved ones (picked_for_you). The songs they have listened
     to leave it, the others stay, and new picks take the free places. Users
-    whose taste isn't known well enough get no new picks. Returns the number of
-    songs in it."""
+    whose taste isn't known well enough get no new picks. `read` is what
+    read_listener gave, when it was read already. Returns the number of songs
+    in it."""
     name = for_you_playlist_name()
-    section = server.library.section(section_name)
-    tracks = {str(t.ratingKey): t for t in section.searchTracks()}
-    songs = [s for s in (song_from_plex(t) for t in tracks.values()) if s]
-    p = from_plex(user, songs, admin_server, admin_server.library.section(section_name), is_admin,
-                  now=now, artists=False, user_server=server, user_section=section)
+    tracks, p = read or read_listener(admin_server, server, section_name, user, is_admin, now=now)
     playlists = [pl for pl in server.playlists() if pl.title.strip() == name
                  and getattr(pl, 'playlistType', 'audio') == 'audio' and not getattr(pl, 'smart', False)]
     listened = listened_test(admin_server, user, is_admin)

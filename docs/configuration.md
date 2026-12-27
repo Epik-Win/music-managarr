@@ -63,7 +63,7 @@ See [taste.md](taste.md).
 | `TASTE_MIN_FIT` | `0.35` | Score (0–1) a candidate needs to be downloaded. |
 | `TASTE_PICKS_PER_ARTIST` | `2` | Songs per artist a cycle picks at most, across all sources. |
 | `ENABLE_PINS` | `true` | Complete pinned albums, download pinned artists' catalogues and grow pinned playlists ([pins.md](pins.md)). |
-| `PINNED_PLAYLIST_HOUR` | `3` | The hour (0-23) from which each pinned playlist gets its new song of the day. |
+| `PINNED_PLAYLIST_HOUR` | `3` | The hour (0-23) from which each pinned playlist, and "Explore Different Taste", gets its new song of the day. |
 | `MORE_LIKE_PREFIX` | `More like ` | What the playlist beside a pinned one is called, before its name. |
 | `PINS_CHECK_MINUTES` | `15` | How often everybody's pins are read. |
 | `PINNED_ARTIST_SONGS` | `500` | Songs of a pinned artist MusicAI itself gets at most. |
@@ -76,6 +76,9 @@ See [taste.md](taste.md).
 | `ENABLE_FOR_YOU_PLAYLIST` | `true` | Each user's daily Picked for You playlist. |
 | `FOR_YOU_PLAYLIST_NAME` | `Picked for You` | Its name. |
 | `FOR_YOU_SIZE` | `50` | Songs in it. |
+| `ENABLE_EXPLORE_PLAYLIST` / `EXPLORE_PLAYLIST_NAME` | `true` / `Explore Different Taste` | Each user's playlist of kinds of music they have hardly tried ([taste.md](taste.md#explore-different-taste)); its name. |
+| `EXPLORE_SIZE` | `12` | Songs in it. |
+| `EXPLORE_NEW_SONGS` | `true` | One of them a night may be a new download; `false`: only songs the library has. |
 | `SONIC_MAX_DISTANCE` | `0.3` | How far (Plex's sonic distance) a song may sound from a loved one to be picked for it. |
 
 ## Library

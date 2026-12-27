@@ -105,8 +105,10 @@ def test_the_daily_pass_makes_each_users_playlist_on_their_own_account(monkeypat
     monkeypatch.setattr(daemon, 'write_last_run', lambda key, when: None)
     monkeypatch.setattr(users, 'plex_usernames', lambda mapping: ['admin', 'kid', 'away'])
     made = []
+    monkeypatch.setattr(taste, 'read_listener', lambda *a: None)
+    monkeypatch.setenv('ENABLE_EXPLORE_PLAYLIST', 'false')
     monkeypatch.setattr(taste, 'refresh_for_you',
-                        lambda admin, server, section, user, is_admin: made.append((server, user, is_admin)))
+                        lambda admin, server, section, user, is_admin, read: made.append((server, user, is_admin)))
 
     class Admin:
         def switchUser(self, name):

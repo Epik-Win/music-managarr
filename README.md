@@ -56,6 +56,11 @@ follows from that:
   heard yet that sound like the ones they love (Plex's sonic analysis), in a
   playlist on their own account. Songs they haven't listened to stay in it;
   new picks take the place of the others.
+- **Explore Different Taste.** A small playlist of kinds of music a listener has
+  hardly tried, of songs chosen for how close they sound to what they love and
+  how well known they are. What they hear through brings more of its kind; what
+  they skip makes way for another. See
+  [docs/taste.md](docs/taste.md#explore-different-taste).
 - **Pins.** Pin an album in Plexamp and the songs it lacks are downloaded; pin
   an artist and their whole catalogue is, new releases included. Lidarr
   searches first, MusicAI gets what is left. Pin a playlist and it gets one new
@@ -133,7 +138,7 @@ follows from that:
 | Discord bot | `discord_bot.py` | Requests, slash commands, the cycle-status message, admin notices. |
 | Listening tracker | `listening.py` | How much of each song every listener hears, from Plex's sessions (`listening.db`). |
 | AI playlists | `ai_playlist.py` | `/ai_playlist`: filters read by the AI, then artists and songs chosen by number from the library's lists. |
-| Metadata daemon | `fix_metadata_daemon.py` | Daily: the admin's Delete playlist, Fix Metadata playlists, library repair, Manual Fix, album reconcile, Picked for You, lyrics files; moved songs back in their playlists. |
+| Metadata daemon | `fix_metadata_daemon.py` | Daily: the admin's Delete playlist, Fix Metadata playlists, library repair, Manual Fix, album reconcile, Picked for You, Explore Different Taste, lyrics files; moved songs back in their playlists. |
 | One-star watcher | `one_star_watcher.py` | While switched on, deletes songs the admin rates exactly one star. |
 | ARL page | `arl_server.py` | Renews the Deezer login; listens only while it has expired. The local AI can renew it first (`arl_auto.py`, off by default). |
 
@@ -319,6 +324,7 @@ python3 album_artist_merger.py [--pass lidarr|songs|plex|…] [--artist NAME] [-
 | `ai_playlist_memory.py` | The AI playlists MusicAI made, and the ones their owner deleted: those count against the owner's taste and steer their next AI playlists. |
 | `pins.py`, `pinned_playlists.py`, `lidarr_artists.py`, `discography.py` | What listeners pin in Plexamp and what it lacks; the new song a night for a pinned playlist; Lidarr monitoring the pinned artists only; an album's songs and an artist's catalogue. |
 | `followed_playlists.py` | The Spotify playlists each listener follows, and which of their songs are downloaded. |
+| `explore.py` | A listener's "Explore Different Taste" playlist: kinds of music they have hardly tried. |
 | `are_you_sure.py` | A listener's "Are You Sure?" playlist: songs whose stars their listening has contradicted for a long time. |
 | `playlist_info.py` | Every playlist MusicAI makes says in its description what it is and how long its songs stay. |
 | `playlist_keeper.py` | Songs keep their places in Plex playlists, and every user's ratings, when their files move or are re-filed; playlist songs Plex scans late. |

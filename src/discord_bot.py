@@ -903,6 +903,8 @@ async def on_ready():
         elif not pinned_music.is_running():
             pinned_music.change_interval(minutes=pins.CHECK_MINUTES)
             pinned_music.start()
+        if not explore_music.is_running():
+            explore_music.start()
     except Exception as _e:
         logger.warning(f"Could not start ARL check task: {_e}")
 
@@ -3333,9 +3335,25 @@ def _pins_must_wait(plex_user: Optional[str] = None) -> bool:
     return True
 
 
+async def _first_download(plex_user: str, songs: List[dict], source: str):
+    """The first of these ideas that downloads, on probation: (song, file);
+    None when none did, False when nothing was tried as the downloader is taken."""
+    import library_state
+    for song in songs:
+        ok, mode, result = await try_immediate_download(
+            plex_user, song['artist'], song['title'], song['album'], None, source,
+            request_context=playlist_track_context(source, song), pick=True)
+        if not ok and result is None:
+            return False
+        file = (result or {}).get('file_path') or ''
+        if ok and mode != 'existing' and file:
+            library_state.mark(file, library_state.PROBATION)
+            return song, file
+    return None
+
+
 async def _grow_pinned_playlists() -> None:
     """One new song for each pinned playlist whose turn it is today."""
-    import library_state
     import pinned_playlists
     for plex_user, pin_id in pinned_playlists.due():
         if _pins_must_wait(plex_user):
@@ -3347,23 +3365,60 @@ async def _grow_pinned_playlists() -> None:
             today = None
         if today is None:
             continue
-        for song in today['songs']:
-            ok, mode, result = await try_immediate_download(
-                plex_user, song['artist'], song['title'], song['album'], None, 'pinned',
-                request_context=playlist_track_context('pinned', song), pick=True)
-            if not ok and result is None:       # nothing was tried: the downloader is taken
-                return
-            file = (result or {}).get('file_path') or ''
-            if ok and mode != 'existing' and file:
-                library_state.mark(file, library_state.PROBATION)
-                pinned_playlists.settled(plex_user, pin_id, song, file)
-                pinned_playlists.put(plex_user, today, file)
-                logger.info(f"📌 '{today['home']}' gets {song['artist']} - {song['title']} (like {song['like'][0]} - "
-                            f"{song['like'][1]}, {song['seeds']} of its songs lead to it)")
-                break
-        else:
+        got = await _first_download(plex_user, today['songs'], 'pinned')
+        if got is False:
+            return
+        if got is None:
             pinned_playlists.settled(plex_user, pin_id)
             logger.info(f"📌 No new song for '{today['home']}' today")
+            continue
+        song, file = got
+        pinned_playlists.settled(plex_user, pin_id, song, file)
+        pinned_playlists.put(plex_user, today, file)
+        logger.info(f"📌 '{today['home']}' gets {song['artist']} - {song['title']} (like {song['like'][0]} - "
+                    f"{song['like'][1]}, {song['seeds']} of its songs lead to it)")
+
+
+def _explore_ideas(plex_user: str) -> List[dict]:
+    import explore
+    import plex_auth
+    from plexapi.server import PlexServer
+    server = PlexServer(os.environ['PLEX_URL'], plex_auth.admin_token(), timeout=120)
+    return explore.ideas(plex_user, server.library.section(music_section_name()))
+
+
+async def _explore_once() -> None:
+    """The new song of the night for each listener's "Explore Different Taste"
+    (explore.py), of a kind of music they have hardly tried."""
+    import explore
+    for plex_user in explore.due():
+        if _pins_must_wait(plex_user):
+            return
+        kind = explore.load()[plex_user]['next']['kind']
+        try:
+            songs = await asyncio.to_thread(_explore_ideas, plex_user)
+        except Exception as exc:
+            logger.warning(f"🌱 No new song looked for for {plex_user}: {exc}")
+            continue
+        got = await _first_download(plex_user, songs, 'explore')
+        if got is False:
+            return
+        if got is None:
+            explore.settled(plex_user, kind)
+            logger.info(f"🌱 No new {kind} song for {plex_user} tonight")
+            continue
+        song, file = got
+        explore.settled(plex_user, kind, song, file)
+        why = f"like {song['like'][0]} - {song['like'][1]}" if song['seeds'] else 'well known'
+        logger.info(f"🌱 {plex_user}'s '{explore.playlist_name()}' gets {song['artist']} - {song['title']} ({kind}, {why})")
+
+
+@tasks.loop(minutes=15)
+async def explore_music() -> None:
+    try:
+        await _explore_once()
+    except Exception as exc:
+        logger.warning(f"🌱 New songs to explore not looked for: {exc}")
 
 
 async def _pins_once() -> None:

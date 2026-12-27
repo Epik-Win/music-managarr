@@ -174,6 +174,13 @@ def seeds_of(tracks: Iterable, chance: random.Random) -> List[Tuple[str, str]]:
     return (first + others)[:SEEDS]
 
 
+def owned_songs(section) -> Set[tuple]:
+    """The songs the library has, by performing and by album artist."""
+    import taste
+    return {taste.song_key(artist, track.title) for track in section.searchTracks()
+            for artist in (getattr(track, 'originalTitle', ''), getattr(track, 'grandparentTitle', '')) if artist}
+
+
 def ideas(seeds: Iterable[Tuple[str, str]], lookup, owned: Set[tuple], artists_out: Set[str],
           songs_out: Set[tuple], limit: int = IDEAS) -> List[dict]:
     """The new songs the seeds lead to, the one most of them lead to first,
@@ -232,11 +239,7 @@ def plan(user: str, pin_id: str, server, section, lookup=None, now: Optional[flo
     artists_out |= {taste.artist_key(s['artist']) for s in grown if s.get('out')}
     artists_out |= {taste.artist_key(s['artist']) for s in grown[-LAST_ARTISTS:]}
     songs_out |= {taste.song_key(s['artist'], s['title']) for s in grown}
-    owned = set()
-    for track in section.searchTracks():
-        for artist in (getattr(track, 'originalTitle', ''), getattr(track, 'grandparentTitle', '')):
-            if artist:
-                owned.add(taste.song_key(artist, track.title))
+    owned = owned_songs(section)
     if lookup is None:
         from similar_sources import SimilarSongs
         lookup = SimilarSongs()
