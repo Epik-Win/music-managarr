@@ -94,9 +94,10 @@ class SimilarSongs:
                 self._ytmusic = YTMusic()
         return self._ytmusic
 
-    def song_radio(self, artist: str, title: str, limit: int = YTMUSIC_RADIO_SONGS) -> List[dict]:
+    def song_radio(self, artist: str, title: str, limit: int = YTMUSIC_RADIO_SONGS, sure: bool = False) -> List[dict]:
         """YouTube Music's radio of the song: the song found by artist and title
-        (a result by that artist preferred), then the songs its radio plays."""
+        (a result by that artist preferred; `sure`: only such a one), then the
+        songs its radio plays."""
         if self.youtube.paused:
             return []
         try:
@@ -107,7 +108,10 @@ class SimilarSongs:
                 return []
             want = _key(artist)
             seed = next((r for r in results if any(_key(a.get('name')) == want for a in r.get('artists') or [])),
-                        results[0])
+                        None if sure else results[0])
+            if seed is None:
+                self.youtube.ok()
+                return []
             radio = yt.get_watch_playlist(videoId=seed['videoId'], radio=True, limit=limit + 1)
             self.youtube.ok()
         except Exception as exc:

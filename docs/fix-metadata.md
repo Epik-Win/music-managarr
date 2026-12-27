@@ -29,9 +29,9 @@ cycle may run only once a month. Each run:
    two (`album_artist_merger.lidarr_reconcile`);
 5. tops up every user's **Picked for You** playlist, on their own account:
    library songs they haven't heard that sound like the ones they love, in the
-   places of those they have listened to; and their **Explore Different
-   Taste** playlist, of kinds of music they have hardly tried
-   ([taste.md](taste.md)).
+   places of those they have listened to; and looks for a song for their
+   **Explore Different Taste** playlist, of a kind of music they have hardly
+   tried ([taste.md](taste.md)).
 
 Each job keeps its own last-run time in `DATA_DIR/fix_metadata_last_run_<key>.json`,
 so a restart only runs what is due. `METADATA_REPAIR_DRY_RUN=true` (the

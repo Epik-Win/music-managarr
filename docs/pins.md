@@ -79,9 +79,9 @@ live, sped-up and other versions.
 
 | Pinned playlist | New songs go in |
 |---|---|
-| One MusicAI made: an AI playlist, a copy of a linked one, "You Might Like", "Picked for You", "Trending Now for You", "Explore Different Taste" | The playlist itself, at the end. |
+| One MusicAI made: an AI playlist, a copy of a linked one, "You Might Like", "Picked for You", "Trending Now for You" | The playlist itself, at the end. |
 | One you made, or a smart playlist | A playlist of their own, "More like *name*". Yours is never changed. |
-| Delete, Fix Metadata, Manual Fix, Soon to go, Are You Sure? | Nowhere: MusicAI works with these. |
+| Delete, Fix Metadata, Manual Fix, Soon to go, Are You Sure?, Explore Different Taste | Nowhere: MusicAI works with these. |
 
 The song appears once Plex has scanned it. Take it out again and it never
 comes back, nor does anything by its artist in that playlist. A song MusicAI

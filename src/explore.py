@@ -1,104 +1,108 @@
-""""Explore Different Taste": songs from kinds of music a listener has hardly
-tried, chosen for how likely they are to like them.
+""""Explore Different Taste": now and then, one song of a kind of music a
+listener has hardly tried, that there is good reason to think they will love.
 
 Every other pick follows what a listener already loves, so a kind of music
-they never gave a chance stays away for good. This playlist gives it one.
+they never gave a chance stays away for good. This playlist gives it one, but
+only with a song worth it: most nights may well bring nothing.
 
 **Which kinds** (`survey`). Every song belongs to one kind of music (KINDS), by
-the genres Plex lists for its album, else its artist. For each kind MusicAI
-counts the songs the listener tried and the ones they took to (taste.liking):
+the genres Plex lists for its album, else its artist. A kind they like many
+songs of is theirs already; one they tried TRIES songs of without taking to it
+is left alone; the others are open.
 
-- a kind they like many songs of is theirs already (KNOWN_SONGS, or enough for
-  a taste group): their other playlists serve it;
-- a kind they tried TRIES songs of without taking to it is left alone;
-- the others are open. Those they took to so far come first, with a bonus for
-  how little they were tried, so a kind they never heard gets its turn.
+**Which song** (`ideas`). The songs they love, of any kind, are looked up in
+YouTube Music's song radio, which is made from what people play together. A song
+of an open kind is taken only when all of this holds:
 
-**Which songs** (`candidates`). Two rankings are added up, as neither is enough
-alone: how much a song sounds like the ones they love (Plex's sonic analysis,
-looking further than Picked for You does) or is by an artist they like, and
-how well known it is (Plex's listener count). A song that is half of a kind
-they already like (country pop for a pop listener) comes a little later than
-one that is wholly of the new kind. Left out are artists they turned down, holiday, religious, children's and spoken recordings, and live or remixed
-versions.
+- songs by at least VOTES artists they love lead to it. On real listening,
+  songs found this way were loved nearly twice as often as others, while
+  sounding alike (Plex's sonic analysis) and being well known said nothing;
+- Deezer lists it as that kind, and as none of the kinds they already like
+  (pop and rock aside, which Deezer adds to much blues and country);
+- the same goes for most of what its artist is known for: one odd label does not
+  make a rock band "world music";
+- they never heard it, and never turned down the song or its artist.
 
-**How it fills.** SIZE places, KINDS_AT_ONCE kinds at a time, one song per
-artist. Songs come from the library first; one place a night goes to a song the
-library doesn't have (`ideas`), which the songs they took to in that kind lead
-to. A song stays until they have listened to it, so nothing is downloaded for a
-playlist nobody plays. Each song heard through, skipped or taken out counts
-for or against its kind the next day.
+The song most loved artists lead to goes first. It may be in the library
+already; if not, it is downloaded. What YouTube Music and Deezer answered is
+kept for a while (`Lookups`), for every listener.
 
-The metadata daemon tops the playlist up once a day (`refresh`) and leaves the
-kind and seeds of the next new song in DATA_DIR/explore.json; the Discord bot,
-which has the downloader, gets it at night (`due`, `ideas`, `settled`).
+**How it fills.** At most one song a night, SIZE waiting at most, and each stays
+until they have listened to it. A song they love leads to others of its kind;
+one they skip or take out counts against its kind.
+
+The metadata daemon looks for songs once a day (`refresh`) and leaves them in
+DATA_DIR/explore.json; the Discord bot, which has the downloader, takes the
+first that works (`due`, `settled`).
 """
 from __future__ import annotations
 
 import logging
 import os
+import random
 import re
+import threading
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from itertools import groupby
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 import taste
 
 logger = logging.getLogger('musicai.explore')
 
-SIZE = max(3, int(taste._env_float('EXPLORE_SIZE', 12)))
-KINDS_AT_ONCE = 4
-PER_KIND = 3                      # songs of one kind waiting at once
+SIZE = max(1, int(taste._env_float('EXPLORE_SIZE', 12)))
+VOTES = max(1, int(taste._env_float('EXPLORE_VOTES', 3)))
 KNOWN_SONGS = 20                  # songs of a kind they like now that make it theirs, whatever else they like
-TRIES = 8                         # songs tried before a kind can be left alone
+TRIES = 5                         # songs tried before a kind can be left alone
 TOOK_TO = 0.3                     # ... when fewer than about this share of them were liked
-UNTRIED_BONUS = 0.5
-NEW_SONG_PROMISE = 0.4            # a new song is only downloaded for a kind that looks this good
-SOUND_DISTANCE, SOUND_SONGS = 0.6, 500        # how far from a loved song a song of another kind may sound
-FAMILIAR_KIND = 1.0               # how far back a song's genres of kinds they already like put it, by their share
-WORTH_OFFERING = 1.2              # both rankings run from 0 (best) to 1: a song further back is left out
-SEEDS, MIN_SEEDS = 8, 6
-IDEAS_CHECKED = 20
+SEEDS_PER_ARTIST = 3
+RADIOS_A_NIGHT = 320              # loved songs looked up a night at most
+RADIO_DAYS = 7                    # a radio plays other songs every time, so it is asked again after this long
+CHECKED = 250                     # songs asked Deezer about a night
+ARTIST_DAYS = 45                  # how long an artist's kinds of music are remembered
+TOO_FAST = 4                      # Deezer's error code past its limit
+IDEAS = 3                         # songs kept for the night, in case one can't be downloaded
+KNOWN_FOR = 6                     # songs an artist is known for that are looked at
+AT_ONCE = 4                       # lookups side by side
+DEEZER_PAUSE = 0.12               # Deezer answers 50 questions in 5 seconds
 OUT_KEPT = 200
 
-# (kind, how its description names it, words a genre starts a word with,
-# Deezer's genre). A genre is read part by part ("Rap/Hip Hop"), each part
-# tried against the kinds in this order. Only kinds Plex's genres tell apart
-# are here: metal is "Pop/Rock" to Plex, so nobody can be said not to have
-# tried it.
+# (kind, how the description names it, what a word of a genre starts with). A
+# genre is read part by part ("Rap/Hip Hop"), each part tried against the
+# kinds in this order. "International" alone is world music (Plex),
+# "International Pop" is pop (Deezer). Only kinds that both Plex's and Deezer's genres tell
+# apart are here: metal is "Pop/Rock" to Plex, so nobody can be said not to
+# have tried it.
 KINDS = (
-    ('Jazz', 'jazz', ('jazz', 'swing', 'bebop'), 129),
-    ('Blues', 'blues', ('blues',), 153),
-    ('Country', 'country', ('country', 'bluegrass', 'americana'), 84),
-    ('Folk', 'folk', ('folk',), 466),
-    ('Latin', 'Latin', ('latin', 'reggaeton', 'salsa', 'cumbia', 'bossa', 'samba', 'tango', 'bachata'), 197),
-    ('Reggae', 'reggae', ('reggae', 'dancehall', 'ska'), 144),
-    ('World', 'world music', ('international', 'world', 'african', 'afro', 'asian', 'k-pop', 'j-pop', 'indian',
-                              'arab', 'celtic', 'brazil', 'chanson'), 2),
-    ('Vocal', 'vocal classics', ('vocal', 'easy listening', 'lounge'), None),
-    ('Soul & R&B', 'soul and R&B', ('r&b', 'rnb', 'soul', 'funk', 'disco', 'motown'), 169),
-    ('Soundtracks', 'soundtracks', ('film', 'game', 'score', 'soundtrack', 'stage', 'musical'), 173),
-    ('Classical', 'classical', ('classical', 'opera', 'orchestral', 'new age', 'avant-garde', 'baroque'), 98),
-    ('Electronic', 'electronic', ('electro', 'dance', 'house', 'techno', 'trance', 'edm', 'dubstep', 'drum',
-                                  'ambient'), 106),
-    ('Rap', 'rap', ('rap', 'hip hop', 'hip-hop', 'hiphop', 'trap', 'grime', 'drill'), 116),
-    ('Pop & rock', 'pop and rock', ('pop', 'rock', 'alternative', 'metal', 'punk', 'grunge', 'indie'), 152),
+    ('Jazz', 'jazz', ('jazz', 'swing', 'bebop', 'vocal', 'easy listening', 'lounge')),
+    ('Blues', 'blues', ('blues',)),
+    ('Country', 'country', ('country', 'bluegrass', 'americana')),
+    ('Folk', 'folk', ('folk',)),
+    ('Latin', 'Latin', ('latin', 'reggaeton', 'salsa', 'cumbia', 'bossa', 'samba', 'tango', 'bachata')),
+    ('Reggae', 'reggae', ('reggae', 'dancehall', 'ska')),
+    ('World', 'world music', ('international$', 'world', 'african', 'afro', 'asian', 'k-pop', 'j-pop', 'indian',
+                              'arab', 'celtic', 'brazil', 'chanson')),
+    ('Soul & R&B', 'soul and R&B', ('r&b', 'rnb', 'soul', 'funk', 'disco', 'motown')),
+    ('Soundtracks', 'soundtracks', ('film', 'game', 'score', 'soundtrack', 'stage', 'musical')),
+    ('Classical', 'classical', ('classical', 'opera', 'orchestral', 'new age', 'avant-garde', 'baroque')),
+    ('Electronic', 'electronic', ('electro', 'dance', 'house', 'techno', 'trance', 'edm', 'dubstep', 'drum', 'ambient')),
+    ('Rap', 'rap', ('rap', 'hip hop', 'hip-hop', 'hiphop', 'trap', 'grime', 'drill')),
+    ('Pop & rock', 'pop and rock', ('pop', 'rock', 'alternative', 'metal', 'punk', 'grunge', 'indie')),
 )
-WORDS = {name: words for name, words, _g, _d in KINDS}
-DEEZER_GENRE = {name: genre for name, _w, _g, genre in KINDS}
-_READ = [(name, re.compile(r'\b(?:' + '|'.join(map(re.escape, starts)) + ')')) for name, _w, starts, _d in KINDS]
+WORDS = {name: words for name, words, _g in KINDS}
+BROAD = 'Pop & rock'              # a label Deezer adds to other kinds
+_READ = [(name, re.compile(r'\b(?:' + '|'.join(starts) + ')')) for name, _w, starts in KINDS]
 _NEVER = re.compile(r'\b(?:holiday|christmas|religious|gospel|christian|worship|child|kids|comedy|spoken|audiobook)')
+_JOINT = re.compile(r'\s*[,;/&]\s*|\s+(?:x|and|with|feat\.?|ft\.?|featuring)\s+', re.IGNORECASE)
 _SEASONAL = re.compile(r"\b(?:christmas|x-?mas|santa|no[eë]l|navidad|jingle|mistletoe|reindeer|sleigh|snowman|"
                        r"let it snow|most wonderful time|winter wonderland|silent night|holy night)\b", re.IGNORECASE)
 
 
 def enabled() -> bool:
     return os.environ.get('ENABLE_EXPLORE_PLAYLIST', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
-
-
-def downloads_enabled() -> bool:
-    return enabled() and os.environ.get('EXPLORE_NEW_SONGS', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def playlist_name() -> str:
@@ -112,15 +116,14 @@ def kind_of(genres: Iterable[str]) -> Optional[str]:
     for genre in genres or ():
         for part in re.split(r'[/,;|]', str(genre or '').casefold()):
             for name, words in _READ:
-                if words.search(part):
+                if words.search(part.strip()):
                     return name
     return None
 
 
-def _can_be_offered(song: taste.Song) -> bool:
+def _can_be_offered(title: str, genres: Iterable[str] = ()) -> bool:
     from discography import is_other_version
-    return not (any(_NEVER.search(str(g).casefold()) for g in song.genres) or _SEASONAL.search(song.title)
-                or is_other_version(song.title))
+    return not (any(_NEVER.search(str(g).casefold()) for g in genres) or _SEASONAL.search(title) or is_other_version(title))
 
 
 @dataclass
@@ -133,24 +136,15 @@ class Kind:
     theirs: bool = False
 
     @property
-    def promise(self) -> float:
-        """The share of its songs they took to, 0.5 with nothing tried."""
-        return (self.took + 1) / (self.tried + 2)
-
-    @property
     def left_alone(self) -> bool:
-        return self.tried >= TRIES and self.promise < TOOK_TO
-
-    @property
-    def turn(self) -> float:
-        return self.promise + UNTRIED_BONUS / (self.tried + 1) ** 0.5
+        return self.tried >= TRIES and (self.took + 1) / (self.tried + 2) < TOOK_TO
 
 
 def survey(p: taste.Profile, taken_out: Iterable[dict] = (), brought: Iterable[dict] = ()) -> Dict[str, Kind]:
     """How the listener stands with every kind of music. `taken_out` are songs
     they took out of the playlist without hearing them: tried, and not liked.
-    `brought` are the songs downloaded for it: they count for the kind they
-    were chosen for, whatever genres their album has."""
+    `brought` are the songs that were put in it: they count for the kind they
+    were chosen for, whatever genres their album has in Plex."""
     chosen_for = {b['file']: b['kind'] for b in brought}
     kinds = {name: Kind(name) for name in WORDS}
     total = 0.0
@@ -174,93 +168,182 @@ def survey(p: taste.Profile, taken_out: Iterable[dict] = (), brought: Iterable[d
     return kinds
 
 
-def open_kinds(kinds: Dict[str, Kind]) -> List[Kind]:
-    """The kinds worth exploring, the next one to try first."""
-    return sorted((k for k in kinds.values() if not k.theirs and not k.left_alone), key=lambda k: -k.turn)
+# -- which song -------------------------------------------------------------------------
 
-
-# -- which songs ------------------------------------------------------------------------
-
-def sounds_like_loved(p: taste.Profile, neighbours: Callable[[str], List[Tuple[str, float]]]) -> Dict[str, float]:
-    """{Plex key: how much it sounds like the loved songs}."""
-    score: Dict[str, float] = defaultdict(float)
-    for seed in p.seeds:
-        weight = max(0.0, p.songs.get(seed.key, 0.0))
-        for key, distance in neighbours(seed.key):
-            score[key] += weight * max(0.0, 1 - distance / SOUND_DISTANCE)
-    return score
-
-
-def _ranks(values: Dict[str, float]) -> Dict[str, float]:
-    """{key: 0 (highest) … 1}, equal values sharing a rank."""
-    order = sorted(values.values(), reverse=True)
-    first: Dict[float, int] = {}
-    for i, value in enumerate(order):
-        first.setdefault(value, i)
-    return {key: first[value] / max(len(order), 1) for key, value in values.items()}
-
-
-def candidates(p: taste.Profile, sound: Dict[str, float], known: Dict[str, int], artists_out: Set[str] = frozenset(),
-               skip: Set[str] = frozenset(), theirs: Set[str] = frozenset()) -> Dict[str, List[str]]:
-    """{kind: Plex keys of library songs of it they never heard, best first}.
-    `known` is how many listeners a song has; `skip` are keys to leave out,
-    `theirs` the kinds of music that are the listener's already."""
-    by_kind: Dict[str, List[taste.Song]] = defaultdict(list)
-    for key, song in p.by_key.items():
+def seeds_of(p: taste.Profile, open_kinds: Set[str], chance: random.Random) -> List[taste.Song]:
+    """The songs they love to start from, a few per artist: those of the open
+    kinds first, as they lead straight there, then the others in any order."""
+    loved = [p.by_key[k] for k in sorted(p.heard) if k in p.by_key and p.lasting.get(k, 0.0) >= taste.LOVED]
+    loved = [s for s in loved if _can_be_offered(s.title, s.genres)]
+    chance.shuffle(loved)
+    loved.sort(key=lambda s: kind_of(s.genres) not in open_kinds)
+    seeds, of_artist = [], Counter()
+    for song in loved:
         ak = taste.artist_key(song.artist)
-        if (key in p.heard or key in skip or not ak or ak in artists_out or p.artists.get(ak, 0.0) < 0
-                or (ak in p.disliked and ak not in p.passed_over)):
-            continue
-        kind = kind_of(song.genres)
-        if kind and _can_be_offered(song):
-            by_kind[kind].append(song)
-    out = {}
-    for kind, songs in by_kind.items():
-        personal = _ranks({s.key: round(sound.get(s.key, 0.0) + max(0.0, p.artists.get(taste.artist_key(s.artist), 0.0)), 4)
-                           for s in songs})
-        popular = _ranks({s.key: known.get(s.key, 0) for s in songs})
-        place = {s.key: personal[s.key] + popular[s.key]
-                 + FAMILIAR_KIND * sum(kind_of([g]) in theirs for g in s.genres) / len(s.genres) for s in songs}
-        out[kind] = [s.key for s in sorted(songs, key=lambda s: (place[s.key], popular[s.key], s.key))
-                     if place[s.key] <= WORTH_OFFERING]
-    return out
+        of_artist[ak] += 1
+        if ak and of_artist[ak] <= SEEDS_PER_ARTIST:
+            seeds.append(song)
+    return seeds
 
 
-def fill(order: Sequence[Kind], found: Dict[str, List[str]], p: taste.Profile, places: int,
-         waiting: Iterable[Tuple[str, str]] = ()) -> List[Tuple[str, str]]:
-    """[(kind, Plex key)] for the free places: KINDS_AT_ONCE kinds take turns,
-    the one with the fewest songs waiting first; when they run out of songs the
-    next kinds step in. `waiting` are the (kind, artist) already in there."""
+class Lookups:
+    """What was asked before, for any listener: the radios of songs, and the
+    kinds of music artists turned out to be. At most RADIOS_A_NIGHT new radios
+    are asked for (`ask`); `working` tells no answer from an empty one."""
+
+    def __init__(self, ask: Callable[[str, str], List[dict]], working: Callable[[], bool] = lambda: True,
+                 now: Optional[float] = None):
+        self.ask, self.working, self.now = ask, working, time.time() if now is None else now
+        self.left, self.lock = RADIOS_A_NIGHT, threading.Lock()
+        with _state('explore_lookups') as state:
+            self.radios, self.artists = ({k: v for k, v in (state[0].get(name) or {}).items() if self.now - v[0] < days * 86400}
+                                         for name, days in (('radios', RADIO_DAYS), ('artists', ARTIST_DAYS)))
+
+    def radio(self, artist: str, title: str) -> List[dict]:
+        key = f'{artist}\n{title}'
+        if key not in self.radios:
+            with self.lock:
+                if self.left <= 0:
+                    return []
+                self.left -= 1
+            songs = [[s['artist'], s['title'], s.get('album') or ''] for s in self.ask(artist, title)]
+            if not songs and not self.working():
+                return []
+            self.radios[key] = [self.now, songs]
+        return [dict(zip(('artist', 'title', 'album'), song)) for song in self.radios[key][1]]
+
+    def save(self) -> None:
+        with _state('explore_lookups') as state:
+            state[0] = {'radios': self.radios, 'artists': self.artists}
+
+
+def _people(artist: str) -> Set[str]:
+    """Who is behind an artist's name: "Ann & Bob" is Ann, Bob and the two together."""
+    return {taste.artist_key(name) for name in (artist, *_JOINT.split(artist or ''))} - {''}
+
+
+def votes_of(seeds: Iterable[taste.Song], radio: Callable[[str, str], List[dict]]) -> Dict[tuple, dict]:
+    """{song_key: {'artist', 'title', 'album', 'like': the loved artists that
+    lead to it}} of the songs in the radios of the seeds. An artist's own songs
+    say nothing, and one they made with somebody else counts once for both."""
+    seeds = list(seeds)
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        radios = list(pool.map(lambda s: radio(s.artist, s.title), seeds))
+    votes: Dict[tuple, dict] = {}
+    for seed, songs in zip(seeds, radios):
+        for song in songs:
+            if _people(song['artist']) & _people(seed.artist):
+                continue
+            album = song.get('album') if song.get('album') != 'Unknown' else ''
+            entry = votes.setdefault(taste.song_key(song['artist'], song['title']),
+                                     {'artist': song['artist'], 'title': song['title'], 'album': album or '', 'like': []})
+            if not any(_people(seed.artist) & _people(other) for other in entry['like']):
+                entry['like'].append(seed.artist)
+    return votes
+
+
+_turn = threading.Lock()
+
+
+def _deezer(path: str, **params) -> dict:
+    import requests
+    for _try in range(4):
+        with _turn:                                     # the lookups side by side keep to the limit together
+            time.sleep(DEEZER_PAUSE)
+        data = requests.get(f'https://api.deezer.com{path}', params=params, timeout=15).json()
+        error = data.get('error') or {}
+        if error.get('code') != TOO_FAST:
+            return {} if error else data
+        time.sleep(2)
+    raise OSError('Deezer is asked too much')
+
+
+class Deezer:
+    """What Deezer's genres say of a song and of its artist."""
+
+    def __init__(self, get: Callable[..., dict] = _deezer):
+        self._get, self._albums = get, {}
+
+    def _kinds_of_album(self, album_id) -> Set[str]:
+        if album_id not in self._albums:
+            genres = [g.get('name') or '' for g in (self._get(f'/album/{album_id}').get('genres') or {}).get('data') or []]
+            never = any(_NEVER.search(g.casefold()) for g in genres)
+            self._albums[album_id] = set() if never else {kind_of([g]) for g in genres} - {None}
+        return self._albums[album_id]
+
+    def song(self, artist: str, title: str) -> Tuple[Set[str], int, Optional[int]]:
+        """(the kinds its album is listed as, how much it is played, its artist's id)."""
+        from discography import plain_titles
+        title = next(iter(plain_titles([title])), title)
+        found = self._get('/search', q=f'artist:"{artist}" track:"{title}"', limit=3).get('data') or []
+        track = next((t for t in found if taste.artist_key((t.get('artist') or {}).get('name')) == taste.artist_key(artist)), None)
+        if track is None:
+            return set(), 0, None
+        return self._kinds_of_album(track['album']['id']), int(track.get('rank') or 0), track['artist'].get('id')
+
+    def known_for(self, artist_id, kind: str) -> bool:
+        """Whether at least half of the songs the artist is known for are of this kind."""
+        songs = self._get(f'/artist/{artist_id}/top', limit=KNOWN_FOR).get('data') or []
+        listed = [kind in self._kinds_of_album(t['album']['id']) for t in songs if t.get('album')]
+        return bool(listed) and sum(listed) * 2 >= len(listed)
+
+
+def ideas(p: taste.Profile, kinds: Dict[str, Kind], lookups: Lookups, deezer: Deezer,
+          chance: random.Random, artists_out: Set[str] = frozenset(), songs_out: Set[tuple] = frozenset(),
+          waiting: Iterable[dict] = ()) -> List[dict]:
+    """The songs there is good reason to offer tonight, best first; often none.
+    Each has its 'kind', the loved artists that lead to it ('like') and, when the
+    library has it, its 'file'."""
     waiting = list(waiting)
-    here = Counter(kind for kind, _a in waiting)
-    artists = {taste.artist_key(a) for _k, a in waiting}
-    queues = {k.name: list(found.get(k.name, ())) for k in order}
-    line = [k.name for k in order if queues[k.name]]
-    active, line = line[:KINDS_AT_ONCE], line[KINDS_AT_ONCE:]
-    picked: List[Tuple[str, str]] = []
-    while active and len(picked) < places:
-        kind = min(active, key=lambda k: here[k])
-        key = None
-        while queues[kind] and here[kind] < PER_KIND and key is None:
-            song = p.by_key[queues[kind].pop(0)]
-            if taste.artist_key(song.artist) not in artists:
-                key = song.key
-                artists.add(taste.artist_key(song.artist))
-        if key is None:
-            active.remove(kind)
-            if line:
-                active.append(line.pop(0))
+    theirs = {k.name for k in kinds.values() if k.theirs}
+    opened = {k.name for k in kinds.values() if not k.theirs and not k.left_alone}
+    if not opened:
+        return []
+    artists_out = set(artists_out) | {taste.artist_key(w['artist']) for w in waiting}
+    of_artist: Dict[str, Counter] = defaultdict(Counter)
+    for song in p.by_key.values():
+        of_artist[taste.artist_key(song.artist)][kind_of(song.genres)] += 1
+    pool = []
+    for key, song in votes_of(seeds_of(p, opened, chance), lookups.radio).items():
+        ak = taste.artist_key(song['artist'])
+        here = p.index.get(key, [])
+        its_kind = of_artist[ak].most_common(1)[0][0] if ak in of_artist else None
+        if (len(song['like']) < VOTES or key in songs_out or ak in artists_out or p.artists.get(ak, 0.0) < 0
+                or (ak in p.disliked and ak not in p.passed_over) or any(k in p.heard for k in here)
+                or its_kind in theirs or not _can_be_offered(song['title'])
+                or (ak in lookups.artists and not opened & set(lookups.artists[ak][1]))):
             continue
-        here[kind] += 1
-        picked.append((kind, key))
-    return picked
+        file = next((p.by_key[k].path for k in here if p.by_key[k].path), '')
+        pool.append(dict(song, file=file))
+    pool.sort(key=lambda s: -len(s['like']))
+    in_there = Counter(w['kind'] for w in waiting)
+
+    def check(song: dict) -> Optional[tuple]:
+        try:
+            listed, plays, artist_id = deezer.song(song['artist'], song['title'])
+            lookups.artists[taste.artist_key(song['artist'])] = [lookups.now, sorted(listed)]
+            kind = next((k for k in WORDS if k in listed & opened), None)
+            if kind is None or listed & (theirs - {BROAD}) or not deezer.known_for(artist_id, kind):
+                return None
+        except Exception as exc:
+            logger.debug(f"Deezer not asked about {song['artist']} - {song['title']}: {exc}")
+            return None
+        return in_there[kind], -len(song['like']), -plays, song['artist'], song['title'], dict(song, kind=kind)
+
+    good: List[tuple] = []
+    with ThreadPoolExecutor(AT_ONCE) as workers:
+        for _votes, songs in groupby(pool[:CHECKED], key=lambda s: len(s['like'])):
+            good += [found for found in workers.map(check, songs) if found]
+            if len(good) >= IDEAS:                      # the songs left have fewer votes
+                break
+    return [song for *_order, song in sorted(good, key=lambda g: g[:5])][:IDEAS]
 
 
 # -- the state --------------------------------------------------------------------------
 
-def _state():
+def _state(name: str = 'explore'):
     import playlist_keeper
-    return playlist_keeper._state('explore', {})
+    return playlist_keeper._state(name, {})
 
 
 def load() -> dict:
@@ -307,198 +390,86 @@ def look_inside(mine: dict, items: Iterable[object], p: taste.Profile, listened:
 
 # -- the daily pass -----------------------------------------------------------------------
 
-def text_for(kinds: Iterable[str]) -> str:
-    names = [WORDS[k] for k in dict.fromkeys(kinds) if k in WORDS]
-    listed = ', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else ''.join(names)
-    return ("Kinds of music you've hardly tried" + (f", now {listed}" if listed else '')
-            + ": the songs closest to what you love, and the best known. Each one stays here until you have listened "
-              "to it. Hear one through and more like it come; skip it or take it out and another kind gets its turn.")
+def _names(names: List[str]) -> str:
+    return ', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else ''.join(names)
 
 
-def _seeds(p: taste.Profile, kind: str, found: Sequence[str]) -> List[List[str]]:
-    """Songs to start from for a new one of this kind: those they took to, then
-    the best of the library's, each by another artist."""
-    took = sorted((k for k in p.heard if k in p.by_key and p.lasting.get(k, 0.0) >= taste.LIKED
-                   and kind_of(p.by_key[k].genres) == kind and _can_be_offered(p.by_key[k])), key=lambda k: (-p.lasting[k], k))
-    seeds, artists = [], set()
-    for key in took + list(found):
-        song = p.by_key[key]
-        ak = taste.artist_key(song.artist)
-        if ak and ak not in artists:
-            artists.add(ak)
-            seeds.append([song.artist, song.title])
-        if len(seeds) >= SEEDS:
-            break
-    return seeds
-
-
-def next_new(order: Sequence[Kind], found: Dict[str, List[str]], p: taste.Profile, last: Dict[str, float]) -> Optional[dict]:
-    """{'kind', 'seeds'} of the next song to download: the kind that has waited
-    longest for one, those the library has least of first. Only kinds Deezer has
-    a genre for, as that is how a song is known to be of the kind."""
-    good = [k for k in order if k.promise >= NEW_SONG_PROMISE and DEEZER_GENRE[k.name]]
-    if not good:
-        return None
-    kind = min(good, key=lambda k: (last.get(k.name, 0.0), len(found.get(k.name, ())))).name
-    return {'kind': kind, 'seeds': _seeds(p, kind, found.get(kind, ()))}
+def text_for(waiting: Iterable[dict]) -> str:
+    """The playlist's description: what it is, and why each song is in it."""
+    lines = [f"{w['artist']} – {w['title']} ({WORDS.get(w['kind'], 'something else')})"
+             + (f": people who play {_names(w['like'][:3])} play it too" if w.get('like') else '') for w in waiting]
+    return ("Music unlike what you usually play. A song only comes when several artists you love lead to it, so some "
+            "weeks bring none. Each one stays here until you have listened to it.\n\n" + '\n'.join(lines)).strip()
 
 
 def refresh(admin_server, server, section_name: str, user: str, is_admin: bool, now: Optional[float] = None,
-            read: Optional[tuple] = None) -> int:
-    """Top up one listener's playlist on their own account (`server`). Songs
-    they listened to leave, the others stay. A listener whose taste isn't known
-    yet gets nothing new. Returns the number of songs in it."""
+            read: Optional[tuple] = None, lookups: Optional[Lookups] = None, deezer: Optional[Deezer] = None) -> int:
+    """Take the songs one listener has heard out of their playlist (on their own
+    account, `server`) and look for the next one. Returns how many songs wait."""
     import pinned_playlists
     import playlist_info
     now = time.time() if now is None else now
     name = playlist_name()
-    tracks, p = read or taste.read_listener(admin_server, server, section_name, user, is_admin, now=now)
-    lists = [pl for pl in server.playlists() if getattr(pl, 'playlistType', 'audio') == 'audio'
-             and not getattr(pl, 'smart', False)]
-    playlist = next((pl for pl in lists if pl.title.strip() == name), None)
+    _tracks, p = read or taste.read_listener(admin_server, server, section_name, user, is_admin, now=now)
+    playlist = next((pl for pl in server.playlists() if pl.title.strip() == name and not getattr(pl, 'smart', False)
+                     and getattr(pl, 'playlistType', 'audio') == 'audio'), None)
     items = list(playlist.items()) if playlist is not None else []
     mine = load().get(user) or {}
     inside = look_inside(mine, items, p, taste.listened_test(admin_server, user, is_admin), now)
-
-    picks: List[Tuple[str, str]] = []
-    following = None
-    free = SIZE - len(inside.waiting)
-    if p.ready() and free > 0:
-        artists_out = pinned_playlists.turned_down(user)[0] | {taste.artist_key(s['artist']) for s in inside.out}
-        elsewhere = {str(i.ratingKey) for pl in lists if pl is not playlist and pl.title in taste.automatic_playlists()
-                     for i in pl.items()}
-        kinds = survey(p, inside.out, mine.get('brought') or [])
-        order = open_kinds(kinds)
-        near = taste.song_neighbours(admin_server, SOUND_SONGS, SOUND_DISTANCE)
-        known = {key: int(getattr(t, 'ratingCount', 0) or 0) for key, t in tracks.items()}
-        here = elsewhere | {s.key for s in p.by_key.values() if s.path in inside.waiting}
-        found = candidates(p, sounds_like_loved(p, near) if order else {}, known, artists_out, here,
-                           {k.name for k in kinds.values() if k.theirs})
-        if downloads_enabled():
-            following = next_new(order, found, p, mine.get('last_new') or {})
-        picks = fill(order, found, p, free - bool(following), [(w['kind'], w['artist']) for w in inside.waiting.values()])
-    for kind, key in picks:
-        song = p.by_key[key]
-        inside.waiting[song.path or key] = {'kind': kind, 'artist': song.artist, 'title': song.title, 'at': now, 'seen': True}
-
-    chosen = [tracks[key] for _k, key in picks]
-    if chosen and playlist is None:
-        playlist = server.createPlaylist(name, items=chosen)
-    elif chosen:
-        playlist.addItems(chosen)
-    if playlist is not None and inside.done:
-        playlist.removeItems(inside.done)
-    if playlist is not None and len(items) + len(chosen) == len(inside.done):
+    found: List[dict] = []
+    if p.ready() and len(inside.waiting) < SIZE:
+        if lookups is None:
+            from similar_sources import SimilarSongs
+            similar = SimilarSongs()
+            lookups = Lookups(lambda artist, title: similar.song_radio(artist, title, sure=True),
+                              lambda: not similar.youtube.failures, now)
+        artists_out, songs_out = pinned_playlists.turned_down(user)
+        artists_out |= {taste.artist_key(s['artist']) for s in inside.out}
+        songs_out |= {taste.song_key(s['artist'], s['title']) for s in mine.get('brought') or []}
+        found = ideas(p, survey(p, inside.out, mine.get('brought') or []), lookups, deezer or Deezer(),
+                      random.Random(f'{user}{pinned_playlists._day(now)}'), artists_out, songs_out, inside.waiting.values())
+        lookups.save()
+    if playlist is not None and len(inside.done) == len(items):
         playlist.delete()
-        playlist = None
+    elif playlist is not None:
+        if inside.done:
+            playlist.removeItems(inside.done)
+        playlist_info.describe(playlist, text_for(w for w in inside.waiting.values() if w.get('seen')))
     with _state() as state:
-        state[0].setdefault(user, {}).update(waiting=inside.waiting, out=inside.out, next=following)
-    counts = Counter(w['kind'] for w in inside.waiting.values())
-    if playlist is not None:
-        playlist_info.describe(playlist, text_for(k for k, _n in counts.most_common()))
-    logger.info(f"🌱 {user}: '{name}' holds {len(inside.waiting)} song(s) ("
-                + (', '.join(f"{k or 'other'} {n}" for k, n in counts.most_common()) or 'none')
-                + f"): {len(picks)} new, {len(inside.done)} listened to and taken out"
-                + (f"; next new song: {following['kind']}" if following else ''))
+        state[0].setdefault(user, {}).update(waiting=inside.waiting, out=inside.out, next=found)
+    logger.info(f"🌱 {user}: '{name}' holds {len(inside.waiting)} song(s), {len(inside.done)} listened to and taken out; next: "
+                + (f"{found[0]['artist']} - {found[0]['title']} ({found[0]['kind']}, {len(found[0]['like'])} loved artists "
+                   "lead to it)" if found else 'nothing sure enough today'))
     return len(inside.waiting)
 
 
-# -- the new song of the night --------------------------------------------------------------
+# -- the song of the night ----------------------------------------------------------------------
 
 def due(now: Optional[float] = None) -> List[str]:
-    """The listeners who get a new song now: once a day, from the hour pinned
-    playlists get theirs."""
+    """The listeners who get a song now: once a day at most, from the hour
+    pinned playlists get theirs."""
     import pinned_playlists
     now = time.time() if now is None else now
-    if not downloads_enabled() or time.localtime(now).tm_hour < pinned_playlists.PLAYLIST_HOUR:
+    if not enabled() or time.localtime(now).tm_hour < pinned_playlists.PLAYLIST_HOUR:
         return []
     return [user for user, mine in load().items() if mine.get('next') and mine.get('day') != pinned_playlists._day(now)]
 
 
-def _deezer(path: str, **params) -> dict:
-    import requests
-    data = requests.get(f'https://api.deezer.com{path}', params=params, timeout=15).json()
-    return data if isinstance(data, dict) and not data.get('error') else {}
-
-
-def well_known(kind: str, get: Callable[..., dict] = _deezer) -> List[Tuple[str, str]]:
-    """(artist, title) of the songs Deezer's listeners play most of this kind,
-    for a kind the library has next to nothing of."""
-    genre = DEEZER_GENRE.get(kind)
-    if not genre:
-        return []
-    try:
-        songs = get(f'/chart/{genre}/tracks', limit=50).get('data') or []
-    except Exception as exc:
-        logger.debug(f"Deezer's {kind} chart not read: {exc}")
-        return []
-    return [(s['artist']['name'], s['title']) for s in songs
-            if (s.get('artist') or {}).get('name') and s.get('title') and not _SEASONAL.search(s['title'])]
-
-
-def on_deezer(artist: str, title: str, get: Callable[..., dict] = _deezer) -> Tuple[Set[Optional[str]], int]:
-    """(the kinds of music of a song by the genres of its Deezer album, how much
-    Deezer's listeners play it); none when Deezer doesn't say. A blues album is
-    listed there as "Rock" and "Blues", hence all of them."""
-    try:
-        song = next(iter(get('/search', q=f'artist:"{artist}" track:"{title}"', limit=1).get('data') or []), None)
-        album = get(f"/album/{song['album']['id']}") if song else {}
-        genres = (album.get('genres') or {}).get('data') or []
-        return {kind_of([g.get('name')]) for g in genres}, int((song or {}).get('rank') or 0)
-    except Exception as exc:
-        logger.debug(f"Genres of {artist} - {title} not read: {exc}")
-        return set(), 0
-
-
-def ideas(user: str, section, lookup=None, get: Callable[..., dict] = _deezer) -> List[dict]:
-    """New songs to try tonight, best first: the ones most of the seeds lead to,
-    the best known first among equals (one seed alone says little). A radio drifts to other music, so only
-    songs Deezer lists as the kind being explored are taken. For a kind the
-    library has few songs of, the best known songs of it are seeds too, and
-    ideas themselves."""
-    import pinned_playlists
-    mine = load().get(user) or {}
-    wanted = mine.get('next')
-    if not wanted:
-        return []
-    kind, seeds = wanted['kind'], [tuple(s) for s in wanted['seeds']]
-    chart = well_known(kind, get) if len(seeds) < MIN_SEEDS else []
-    seeds = list(dict.fromkeys(seeds + chart))[:SEEDS]
-    artists_out, songs_out = pinned_playlists.turned_down(user)
-    artists_out |= {taste.artist_key(s['artist']) for s in (mine.get('out') or []) + list((mine.get('waiting') or {}).values())}
-    songs_out |= {taste.song_key(s['artist'], s['title']) for s in mine.get('brought') or []}
-    if lookup is None:
-        from similar_sources import SimilarSongs
-        lookup = SimilarSongs()
-    owned = pinned_playlists.owned_songs(section)
-    found = pinned_playlists.ideas(seeds, lookup, owned, artists_out, songs_out, IDEAS_CHECKED)
-    unwanted = owned | songs_out | {taste.song_key(s['artist'], s['title']) for s in found}
-    found += [{'artist': a, 'title': t, 'album': '', 'like': (a, t), 'seeds': 0} for a, t in chart
-              if taste.song_key(a, t) not in unwanted and taste.artist_key(a) not in artists_out][:IDEAS_CHECKED]
-    good = []
-    for song in found:
-        its_kinds, plays = on_deezer(song['artist'], song['title'], get)
-        if kind in its_kinds and not _SEASONAL.search(song['title']):
-            good.append((-max(1, song['seeds']), -plays, len(good), dict(song, kind=kind)))
-    return [song for *_order, song in sorted(good)][:pinned_playlists.IDEAS]
-
-
-def settled(user: str, kind: str, song: Optional[dict] = None, file: str = '', now: Optional[float] = None) -> None:
-    """Tonight's turn is over. A song that was downloaded goes at the end of the
-    playlist once Plex knows its file."""
+def settled(user: str, song: Optional[dict] = None, file: str = '', now: Optional[float] = None) -> None:
+    """Tonight's turn is over. The song goes at the end of the playlist, which is
+    made for the first one, once Plex knows its file."""
     import pinned_playlists
     import playlist_keeper
     now = time.time() if now is None else now
     after = None
     with _state() as state:
         mine = state[0].setdefault(user, {})
-        mine['day'], mine['next'] = pinned_playlists._day(now), None
-        mine.setdefault('last_new', {})[kind] = now
+        mine['day'], mine['next'] = pinned_playlists._day(now), []
         if song:
             waiting = mine.setdefault('waiting', {})
             after = next((path for path, w in reversed(list(waiting.items())) if w.get('seen')), None)
-            noted = {'kind': kind, 'artist': song['artist'], 'title': song['title'], 'at': now}
-            waiting[os.path.normpath(file)] = noted
-            mine.setdefault('brought', []).append(dict(noted, file=os.path.normpath(file)))
+            noted = {k: song[k] for k in ('kind', 'artist', 'title', 'like')}
+            waiting[os.path.normpath(file)] = dict(noted, at=now)
+            mine.setdefault('brought', []).append(dict(noted, at=now, file=os.path.normpath(file)))
     if song:
         playlist_keeper._add_places([playlist_keeper._entry(user, playlist_name(), file, after, 0, create=True)])

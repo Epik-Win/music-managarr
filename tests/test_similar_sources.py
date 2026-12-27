@@ -39,6 +39,12 @@ def test_the_song_radio_starts_from_the_artists_own_song_and_leaves_it_out():
     assert all(s['source'] == 'ytmusic_radio' and s['album'] == 'An Album' for s in songs)
 
 
+def test_a_radio_can_be_asked_for_only_when_the_artists_own_song_is_found():
+    finder = similar_sources.SimilarSongs(ytmusic_factory=FakeYT)
+    assert SONG_RADIO(finder, 'Velmor Ridge', 'Hepf Ceus Salsw', limit=5, sure=True)
+    assert SONG_RADIO(finder, 'Somebody Else', 'Hepf Ceus Salsw', sure=True) == []
+
+
 def test_a_service_that_keeps_failing_is_left_alone_for_the_cycle():
     yt = FakeYT(fail=True)
     finder = similar_sources.SimilarSongs(ytmusic_factory=lambda: yt)

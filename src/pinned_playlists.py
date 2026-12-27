@@ -15,7 +15,8 @@ artists added, and other versions (live, sped up...) of a song.
 - a playlist the listener made, or a smart one, which can't be added to: into
   a playlist of its own, "More like <name>", so theirs is never changed;
 - the playlists that make MusicAI do something (Delete, Fix Metadata, Manual
-  Fix, Soon to go, Are You Sure?) are left alone.
+  Fix, Soon to go, Are You Sure?) are left alone, and so is "Explore Different
+  Taste", which only takes songs unlike what the listener plays (explore.py).
 
 The song is on probation like every pick of MusicAI's, and the metadata daemon
 puts it in the playlist once Plex has scanned it (playlist_keeper). A song the
@@ -62,9 +63,10 @@ def home_of(title: str, smart: bool, summary: str = '') -> Tuple[Optional[str], 
     """(the playlist new songs go in, whether it is one of its own); (None,
     False) for a playlist that is left alone."""
     import ai_playlist
+    import explore
     import playlist_info
     import playlist_keeper
-    if title in playlist_keeper.kept_by_musicai():
+    if title in playlist_keeper.kept_by_musicai() | {explore.playlist_name()}:
         return None, False
     made_here = (title in _filled_by_musicai() or title.startswith((ai_playlist.PREFIX, PREFIX))
                  or (summary or '').startswith(playlist_info.MARK))

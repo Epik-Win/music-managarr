@@ -1332,10 +1332,9 @@ def picked_for_you(p: Profile, neighbours: Callable[[str], List[Tuple[str, float
     return chosen
 
 
-def song_neighbours(server, limit: int = 40,
-                    max_distance: float = SONIC_DISTANCE) -> Callable[[str], List[Tuple[str, float]]]:
+def song_neighbours(server, limit: int = 40) -> Callable[[str], List[Tuple[str, float]]]:
     def near(key: str) -> List[Tuple[str, float]]:
-        return [(k, d) for kind, _t, k, d in nearest(server, key, limit, max_distance) if kind == 'track']
+        return [(k, d) for kind, _t, k, d in nearest(server, key, limit, SONIC_DISTANCE) if kind == 'track']
     return near
 
 

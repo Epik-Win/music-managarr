@@ -3379,38 +3379,26 @@ async def _grow_pinned_playlists() -> None:
                     f"{song['like'][1]}, {song['seeds']} of its songs lead to it)")
 
 
-def _explore_ideas(plex_user: str) -> List[dict]:
-    import explore
-    import plex_auth
-    from plexapi.server import PlexServer
-    server = PlexServer(os.environ['PLEX_URL'], plex_auth.admin_token(), timeout=120)
-    return explore.ideas(plex_user, server.library.section(music_section_name()))
-
-
 async def _explore_once() -> None:
-    """The new song of the night for each listener's "Explore Different Taste"
-    (explore.py), of a kind of music they have hardly tried."""
+    """The song of the night for each listener's "Explore Different Taste"
+    (explore.py), when there is one worth it: from the library, else downloaded."""
     import explore
     for plex_user in explore.due():
         if _pins_must_wait(plex_user):
             return
-        kind = explore.load()[plex_user]['next']['kind']
-        try:
-            songs = await asyncio.to_thread(_explore_ideas, plex_user)
-        except Exception as exc:
-            logger.warning(f"🌱 No new song looked for for {plex_user}: {exc}")
-            continue
-        got = await _first_download(plex_user, songs, 'explore')
-        if got is False:
-            return
-        if got is None:
-            explore.settled(plex_user, kind)
-            logger.info(f"🌱 No new {kind} song for {plex_user} tonight")
-            continue
-        song, file = got
-        explore.settled(plex_user, kind, song, file)
-        why = f"like {song['like'][0]} - {song['like'][1]}" if song['seeds'] else 'well known'
-        logger.info(f"🌱 {plex_user}'s '{explore.playlist_name()}' gets {song['artist']} - {song['title']} ({kind}, {why})")
+        for song in explore.load()[plex_user]['next']:
+            got = (song, song['file']) if song.get('file') and os.path.exists(song['file']) \
+                else await _first_download(plex_user, [song], 'explore')
+            if got is False:
+                return
+            if got:
+                explore.settled(plex_user, *got)
+                logger.info(f"🌱 {plex_user}'s '{explore.playlist_name()}' gets {song['artist']} - {song['title']} "
+                            f"({song['kind']}, like {', '.join(song['like'][:3])})")
+                break
+        else:
+            explore.settled(plex_user)
+            logger.info(f"🌱 No song to explore for {plex_user} tonight")
 
 
 @tasks.loop(minutes=15)

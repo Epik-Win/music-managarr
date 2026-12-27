@@ -36,7 +36,8 @@ KEEP_DAYS = 3
 LIST_EVERY = 600       # seconds: Plex's songs are listed at most this often while songs wait
 _last_listed = 0.0
 _FILES = {"moves": "moved_songs.json", "snapshot": "playlist_snapshot.json", "places": "playlist_places.json",
-          "ratings": "rating_places.json", "explore": "explore.json"}
+          "ratings": "rating_places.json", "explore": "explore.json",
+          "explore_lookups": "explore_lookups.json"}
 
 
 def _path(name: str) -> str:

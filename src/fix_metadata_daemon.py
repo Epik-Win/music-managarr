@@ -22,8 +22,8 @@ Once a day it:
 5. Deletes every song in the admin's "Delete" playlist (delete_playlist.py).
 6. Tops up each user's "Picked for You" playlist: library songs they haven't
    heard that sound like the ones they love (taste.py).
-   Tops up their "Explore Different Taste" playlist too: songs of kinds of
-   music they have hardly tried (explore.py).
+   Looks for a song for their "Explore Different Taste" playlist too, of a
+   kind of music they have hardly tried (explore.py).
 7. Makes a user's "Are You Sure?" playlist when their stars and their
    listening disagree about several songs, for a long time (are_you_sure.py).
 8. Gives every playlist MusicAI made a description of what it is
