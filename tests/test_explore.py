@@ -305,6 +305,19 @@ def test_a_song_stays_until_heard_and_says_why_it_is_there(ann):
     assert ann.refresh(at(3)) == 0 and ann.lists[0].deleted
 
 
+def test_the_description_comes_with_the_song(ann, monkeypatch):
+    import library_review
+    ann.refresh()
+    song = track(900, 'Act A', 'One', 'Country')
+    explore.settled('ann', explore.load()['ann']['next'][0], taste.file_of(song), now=NOW)
+    server = NS(playlists=lambda: ann.lists,
+                createPlaylist=lambda title, items: ann.lists.append(Playlist(title, items)) or ann.lists[-1])
+    monkeypatch.setattr(library_review, 'plex_tracks_by_path', lambda section: {taste.file_of(song): song})
+    monkeypatch.setattr(playlist_keeper, '_last_listed', 0.0)
+    assert playlist_keeper.settle(lambda user: server, None, now=NOW) == 1
+    assert 'Act A – One (country): people who play Fan Act' in ann.lists[0].summary
+
+
 def test_a_song_taken_out_never_comes_back_nor_its_artist(ann):
     ann.first_song()
     ann.refresh(at(2))

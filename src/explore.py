@@ -402,12 +402,17 @@ def text_for(waiting: Iterable[dict]) -> str:
             "weeks bring none. Each one stays here until you have listened to it.\n\n" + '\n'.join(lines)).strip()
 
 
+def describe(playlist, waiting: Dict[str, dict]) -> None:
+    """Write the playlist's description, for the songs in it."""
+    import playlist_info
+    playlist_info.describe(playlist, text_for(waiting[f] for f in map(taste.file_of, playlist.items()) if f in waiting))
+
+
 def refresh(admin_server, server, section_name: str, user: str, is_admin: bool, now: Optional[float] = None,
             read: Optional[tuple] = None, lookups: Optional[Lookups] = None, deezer: Optional[Deezer] = None) -> int:
     """Take the songs one listener has heard out of their playlist (on their own
     account, `server`) and look for the next one. Returns how many songs wait."""
     import pinned_playlists
-    import playlist_info
     now = time.time() if now is None else now
     name = playlist_name()
     _tracks, p = read or taste.read_listener(admin_server, server, section_name, user, is_admin, now=now)
@@ -434,7 +439,7 @@ def refresh(admin_server, server, section_name: str, user: str, is_admin: bool, 
     elif playlist is not None:
         if inside.done:
             playlist.removeItems(inside.done)
-        playlist_info.describe(playlist, text_for(w for w in inside.waiting.values() if w.get('seen')))
+        describe(playlist, inside.waiting)
     with _state() as state:
         state[0].setdefault(user, {}).update(waiting=inside.waiting, out=inside.out, next=found)
     logger.info(f"🌱 {user}: '{name}' holds {len(inside.waiting)} song(s), {len(inside.done)} listened to and taken out; next: "

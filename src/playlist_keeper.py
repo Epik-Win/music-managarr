@@ -209,8 +209,9 @@ def _moves_to_places() -> None:
 
 
 def settle(servers_for, section, now: Optional[float] = None) -> int:
-    """Put every placed song Plex now knows into its playlist. `servers_for`
-    gives a user's Plex connection. Returns how many songs were placed."""
+    """Put every placed song Plex now knows into its playlist, and describe
+    the playlists MusicAI made. `servers_for` gives a user's Plex connection.
+    Returns how many songs were placed."""
     global _last_listed
     _moves_to_places()
     now = now or time.time()
@@ -227,7 +228,7 @@ def settle(servers_for, section, now: Optional[float] = None) -> int:
         except Exception as exc:
             logger.warning(f"Plex's songs could not be listed; playlists are settled later: {exc}")
             return 0
-        placed, left = 0, []
+        placed, left, changed = 0, [], set()
         servers: Dict[str, object] = {}
         playlists: Dict[tuple, object] = {}
         # In each playlist, earlier songs first: a song goes after one placed before it.
@@ -252,6 +253,7 @@ def settle(servers_for, section, now: Optional[float] = None) -> int:
                 # A playlist from downloads Plex showed none of at first.
                 playlists[key] = servers[entry["user"]].createPlaylist(entry["playlist"], items=[track])
                 placed += 1
+                changed.add(key)
                 logger.info(f"📋 Made {entry['user']}'s playlist '{entry['playlist']}'")
                 continue
             if playlist is None:
@@ -267,13 +269,28 @@ def settle(servers_for, section, now: Optional[float] = None) -> int:
                 if after is not None or entry["after"] is None:
                     playlist.moveItem(track, after=after)   # else it stays last
                 placed += 1
+                changed.add(key)
                 logger.info(f"📋 Put {track.title} in {entry['user']}'s '{entry['playlist']}'")
             except Exception as exc:
                 logger.warning(f"Could not put {entry['path']} in {entry['user']}'s '{entry['playlist']}': {exc}")
                 left.append(entry)
         places[0] = left
+    for user, title in changed:
+        _describe(user, playlists[user, title])
     placed += _restore_ratings(by_path, servers, servers_for, now)
     return placed
+
+
+def _describe(user: str, playlist) -> None:
+    import explore
+    import playlist_info
+    try:
+        if playlist.title == explore.playlist_name():
+            explore.describe(playlist, (explore.load().get(user) or {}).get("waiting") or {})
+        else:
+            playlist_info.describe(playlist)
+    except Exception as exc:
+        logger.debug(f"Could not describe {user}'s playlist: {exc}")
 
 
 def _restore_ratings(by_path: Dict[str, object], servers: Dict[str, object], servers_for, now: float) -> int:
