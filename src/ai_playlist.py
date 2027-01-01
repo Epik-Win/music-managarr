@@ -23,16 +23,23 @@ the wrong artist. So it works from the library's own lists instead:
    in the order they should play.
 
 Every number is checked against the lists, so every song in the playlist is
-one the library has. Asked for in a user's own requests thread, the playlist
-is made on their Plex account from their own taste (listener_taste): the songs
-they like first, without the ones they dislike (rated low, skipped, or in an
-AI playlist they deleted, see ai_playlist_memory), and the AI is told the
-kinds of music and the artists they like and the AI playlists they deleted;
-asked for
-in the requests channel, where everyone sees it, it is made once from what
-all the users like most and saved on every user's account, each copy
-without the songs its owner rated 1★. Asking again with the same words
-replaces that playlist.
+one the library has.
+
+Most of a playlist (NEW_SHARE) is songs the listener has never heard, the rest
+songs they like. The AI says which artists and songs fit the request, more
+than are needed; the taste model says which of those the listener gets: how
+much they like the songs they know (taste.liking) and how much they would like
+the others (taste.Predictions). A request for their favourites, or for new
+songs only, gets just those.
+
+Asked for in a user's own requests thread, the playlist is made on their Plex
+account from their own taste (listener_of), without the songs they dislike
+(rated low, skipped, or in an AI playlist they deleted, see
+ai_playlist_memory), and the AI is told the kinds of music they like and the
+AI playlists they deleted. Asked for in the requests channel, where everyone
+sees it, it is made once from the taste of all the users and saved on every
+user's account, each copy without the songs its owner rated 1★. Asking again
+with the same words replaces that playlist.
 
 AI_PLAYLIST_API_KEY and AI_PLAYLIST_MODEL choose the AI connection (by
 default the LOCAL_AI_* settings). The lists are long, so the model needs a
@@ -42,9 +49,11 @@ its own lets the proxy send these requests to a large model.
 import json
 import logging
 import os
+import random
 import re
 from collections import Counter
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from functools import lru_cache
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import requests
 
@@ -58,10 +67,21 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_share(name: str, default: float) -> float:
+    try:
+        return max(0.0, min(1.0, float(os.environ.get(name, default))))
+    except ValueError:
+        return default
+
+
 DEFAULT_SONGS = max(5, _env_int('AI_PLAYLIST_SONGS', 25))
 MAX_SONGS = max(DEFAULT_SONGS, _env_int('AI_PLAYLIST_MAX_SONGS', 50))
-MAX_ARTISTS = max(3, _env_int('AI_PLAYLIST_ARTISTS', 12))
-SONGS_PER_ARTIST_LISTED = max(10, _env_int('AI_PLAYLIST_ARTIST_SONGS', 60))
+MAX_ARTISTS = max(3, _env_int('AI_PLAYLIST_ARTISTS', 20))
+SONGS_PER_ARTIST_LISTED = max(3, _env_int('AI_PLAYLIST_ARTIST_SONGS', 12))    # more when few artists fit
+SONGS_LISTED = 300                  # a model shown a longer list chooses from its start
+NEW_SHARE = _env_share('AI_PLAYLIST_NEW_SHARE', 0.8)     # of a playlist: songs the listener has never heard
+CHOICE = 2                          # fitting songs asked of the AI for every place, for the taste model to choose from
+BEST_SONGS = 10                     # an artist stands in the list by their songs the listener likes, or would, most
 PREFIX = os.environ.get('AI_PLAYLIST_PREFIX', 'AI: ')
 TITLE_LENGTH = 60
 DISLIKED_RATING = 2                 # Plex ratings are 0–10: 2 is 1★
@@ -74,6 +94,10 @@ THEME_SONGS_LISTED = max(50, _env_int('AI_PLAYLIST_THEME_SONGS', 400))   # songs
 # room, holding the AI server for everyone meanwhile.
 MAX_ANSWER_TOKENS = max(200, _env_int('AI_PLAYLIST_MAX_TOKENS', 1000))
 MAX_WORDS = 30
+
+
+# Not music to put in a playlist, unless the listener plays it.
+_SPOKEN = re.compile(r'\b(?:skit|interlude|intro|outro|prelude)\b', re.IGNORECASE)
 
 
 class Artist:
@@ -102,18 +126,19 @@ def _liking(track) -> Tuple[float, float]:
 
 
 def catalogue(section, ranking: Optional[Dict[str, float]] = None, liking: Optional[Dict[str, float]] = None,
-              dismissed: Iterable[str] = ()) -> List[Artist]:
+              dismissed: Iterable[str] = (), tracks: Optional[Sequence[object]] = None) -> List[Artist]:
     """The library's artists with their songs, as the listener's own
     connection sees them (their ratings and plays), leaving out songs rated
     1★. The artists they play most come first, and each artist's songs
     they rate and play most: a model leans on what a list shows first.
 
-    With `liking` ({Plex key: how much this listener likes it}, their taste),
+    With `liking` ({Plex key: how much this listener likes it, or would}),
     that orders both, and the songs they dislike are left out too, as are the
     songs of AI playlists they deleted (`dismissed`) unless they rated them 3★
     or more. With `ranking` ({Plex key: how much everyone likes it}, for a
-    playlist made for everyone) that comes first instead, and no one's 1★
-    songs are left out here: each listener's are left out of their own copy."""
+    playlist made for everyone) that orders them instead, and no one's 1★
+    songs are left out here: each listener's are left out of their own copy.
+    `tracks`: the library's songs, when they were read already."""
     dismissed = {str(k) for k in dismissed}
     tags: Dict[str, Tuple[List[str], List[str]]] = {}
     try:
@@ -128,7 +153,7 @@ def catalogue(section, ranking: Optional[Dict[str, float]] = None, liking: Optio
     except Exception as exc:
         logger.debug(f"Could not read the albums' years: {exc}")
     artists: Dict[str, Artist] = {}
-    for track in section.searchTracks():
+    for track in section.searchTracks() if tracks is None else tracks:
         name = _artist_of(track)
         if not name or name.startswith('<') or not (track.title or '').strip():
             continue
@@ -146,17 +171,13 @@ def catalogue(section, ranking: Optional[Dict[str, float]] = None, liking: Optio
         year = years.get(str(getattr(track, 'parentRatingKey', '')))
         if year:
             artist.years[track.ratingKey] = year
-    if ranking is not None:
-        liked = lambda t: ranking.get(str(t.ratingKey), 0.0)
+    order = ranking if ranking is not None else liking
+    if order is not None:
+        # An artist's best songs count, not how many the library has of them.
+        value = lambda t: order.get(str(t.ratingKey), 0.0)
         for artist in artists.values():
-            artist.tracks.sort(key=lambda t: -liked(t))
-        return sorted(artists.values(), key=lambda a: (-sum(liked(t) for t in a.tracks), a.name.casefold()))
-    if liking is not None:
-        theirs = lambda t: liking.get(str(t.ratingKey), 0.0)
-        for artist in artists.values():
-            artist.tracks.sort(key=lambda t: (-theirs(t),) + tuple(-v for v in _liking(t)))
-        return sorted(artists.values(), key=lambda a: (-sum(max(0.0, theirs(t)) for t in a.tracks),
-                                                       -sum(getattr(t, 'viewCount', None) or 0 for t in a.tracks),
+            artist.tracks.sort(key=lambda t: (-value(t),) + tuple(-v for v in _liking(t)))
+        return sorted(artists.values(), key=lambda a: (-sum(max(0.0, value(t)) for t in a.tracks[:BEST_SONGS]),
                                                        a.name.casefold()))
     for artist in artists.values():
         artist.tracks.sort(key=lambda t: tuple(-v for v in _liking(t)))
@@ -192,12 +213,10 @@ def listener_taste(user: str, data_dir: Optional[str] = None) -> Tuple[Optional[
         try:
             with open(os.path.join(folder, 'taste.json'), encoding='utf-8') as fh:
                 summary = json.load(fh)
-            groups = [f"{g['group']} {round(100 * g['share'])}% ({', '.join(g.get('top_artists', [])[:3])})"
+            groups = [f"{g['group']} {round(100 * g['share'])}%"
                       for g in summary.get('groups') or [] if g.get('group')]
             if groups:
                 lines.append('The kinds of music this listener likes: ' + '; '.join(groups) + '.')
-            if summary.get('favourite_artists'):
-                lines.append('Their favourite artists: ' + ', '.join(summary['favourite_artists'][:10]) + '.')
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.debug(f"{user}'s taste summary not read: {exc}")
     gone = ai_playlist_memory.deleted_requests(user)
@@ -225,6 +244,88 @@ def everyones_liking(data_dir: Optional[str] = None) -> Dict[str, float]:
     return total
 
 
+class Listener:
+    """Who a playlist is for: how much they like each song they know and would
+    like each one they don't ({Plex key: -1 … 1}), which songs they have heard
+    (None: told from Plex's plays, skips and ratings), their taste in a few
+    lines for the AI, and a closer prediction for one song they haven't heard
+    (`predict`), for the few that come into question."""
+
+    def __init__(self, liking: Optional[Dict[str, float]] = None, heard: Optional[Set[str]] = None, brief: str = '',
+                 predict: Optional[Callable[[str], float]] = None, tracks: Optional[Sequence[object]] = None,
+                 shares: Optional[Dict[str, float]] = None):
+        self.shares = shares or {}           # the kinds of music they like (taste groups) → share of what they like
+        self.liking, self.heard, self.brief, self.predict = liking, heard, brief, predict
+        self.tracks = tracks                 # the library as they see it, when it was read already
+        self._predicted: Dict[str, float] = {}
+
+    def knows(self, track) -> bool:
+        if self.heard is not None:
+            return str(track.ratingKey) in self.heard
+        return any(getattr(track, attr, None) for attr in ('viewCount', 'skipCount', 'userRating'))
+
+    def value_of(self, key: str) -> float:
+        if self.predict is None or key in (self.heard or ()):
+            return (self.liking or {}).get(key, 0.0)
+        if key not in self._predicted:
+            self._predicted[key] = self.predict(key)
+        return self._predicted[key]
+
+    def value(self, track) -> float:
+        return self.value_of(str(track.ratingKey))
+
+
+def listener_of(user: str, server=None, section=None, admin_server=None, is_admin: bool = False,
+                neighbours: Optional[Callable] = None) -> Listener:
+    """The listener as they are now: their taste read through their own
+    connection, with what the model predicts for the songs they have never
+    heard. Without the admin's connection (only it reads the play history), or
+    when reading fails: the judgments their last cycle stored."""
+    liking, brief = listener_taste(user)
+    if admin_server is not None:
+        import taste
+        try:
+            tracks, p = taste.read_listener(admin_server, server, section.title, user, is_admin)
+            model = taste.Predictions(p, neighbours or _neighbours(admin_server))
+            known = {k: v for k, v in p.lasting.items() if k in p.heard}
+            for copies in p.index.values():          # the same song on another album is no new song
+                likings = [p.lasting.get(k, 0.0) for k in copies if k in p.heard]
+                if likings:
+                    known.update({k: max(likings) for k in copies if k not in p.heard})
+            logger.info(f"🎧 {user}: {len(known)} song(s) heard, liked {model.average:.2f} on average; "
+                        f"{len(p.by_key) - len(known)} others predicted from them")
+            # A poor prediction puts a song last; only what they heard and disliked is left out.
+            predicted = {k: max(0.0, v) for k, v in model.all().items()}
+            return Listener({**predicted, **known}, set(known), brief,
+                            lambda key: model.of(key) if key in p.by_key else 0.0, list(tracks.values()),
+                            dict(p.groups))
+        except Exception as exc:
+            logger.warning(f"{user}'s taste not read now, using what their last cycle stored: {exc}")
+    return Listener(liking, None, brief)
+
+
+def _neighbours(admin_server) -> Callable:
+    """Plex's songs that sound like a song, each asked for once."""
+    import taste
+    return lru_cache(maxsize=None)(
+        taste.song_neighbours(admin_server, taste.PREDICT_NEIGHBOURS, taste.PREDICT_DISTANCE))
+
+
+def together(listeners: Sequence[Listener]) -> Listener:
+    """Everyone as one listener: what each likes, or would, added up; a song
+    counts as heard when at least half of them have heard it."""
+    total: Dict[str, float] = {}
+    heard: Counter = Counter()
+    shares: Counter = Counter()
+    for one in listeners:
+        shares.update({group: share / len(listeners) for group, share in one.shares.items()})
+        for key, value in (one.liking or {}).items():
+            total[key] = total.get(key, 0.0) + value
+        heard.update(one.heard or ())
+    return Listener(total, {k for k, n in heard.items() if 2 * n >= len(listeners)},
+                    predict=lambda key: sum(one.value_of(key) for one in listeners), shares=dict(shares))
+
+
 # -- what the request asks for -----------------------------------------------
 
 # Languages written in a script of their own: an artist with no country in
@@ -240,11 +341,15 @@ SCRIPTS = {
 
 class Wish:
     """The filters a request sets: album years, artists' countries, a language,
-    and for a theme the words its songs' or albums' titles hold."""
+    for a theme the words its songs' or albums' titles hold, and whether it is
+    for the listener's favourites or for new songs only (`known`)."""
 
     def __init__(self, from_year: Optional[int] = None, to_year: Optional[int] = None,
-                 countries: Sequence[str] = (), language: Optional[str] = None, words: Sequence[str] = ()):
+                 countries: Sequence[str] = (), language: Optional[str] = None, words: Sequence[str] = (),
+                 known: Optional[str] = None, strict: bool = True):
         self.from_year, self.to_year = from_year, to_year
+        self.strict = strict            # a song that isn't about the theme would be out of place
+        self.known = known if known in ('favourites', 'new') else None
         self.countries = {c.casefold() for c in countries}
         self.language = (language or '').strip().casefold() or None
         self.words = [w.casefold() for w in words]
@@ -274,6 +379,10 @@ class Wish:
             return any(re.search(script, text) for text in texts)
         return False
 
+    def new_places(self, size: int) -> int:
+        """How many of the playlist's songs should be ones they never heard."""
+        return {'favourites': 0, 'new': size}.get(self.known, round(size * NEW_SHARE))
+
     def describe(self) -> str:
         parts = []
         if self.from_year or self.to_year:
@@ -284,6 +393,8 @@ class Wish:
             parts.append(f"in {self.language}")
         if self.words:
             parts.append('titled ' + '/'.join(self.words[:8]) + ('…' if len(self.words) > 8 else ''))
+        if self.known:
+            parts.append({'favourites': 'their favourites', 'new': 'new songs only'}[self.known])
         return ', '.join(parts)
 
 
@@ -310,9 +421,16 @@ def read_wish(description: str, countries: Sequence[str]) -> Wish:
         'words: only if it asks for a theme, holiday, season, occasion or topic (Christmas, Halloween, a '
         'wedding, summer, rain), the words or short phrases songs and albums about it are titled with, in '
         'English and in the other languages of the countries above, at most 30 (Christmas: christmas, '
-        'xmas, santa, noel, navidad, jingle, sleigh, mistletoe, snow, reindeer …), else []. A genre, mood, '
-        'decade or artist is not a theme. '
-        'Reply {"from_year": null, "to_year": null, "countries": [], "language": null, "words": []}.'),
+        'xmas, santa, noel, navidad, jingle, sleigh, mistletoe, snow, reindeer …), else []. A genre, '
+        'decade or artist is not a theme, nor is a mood or what the listener does meanwhile (calm, sad, '
+        'studying, sleeping, working out, driving): [] for those. '
+        'strict: true if a song that is not about the theme would be out of place (Christmas, Halloween), '
+        'false if the theme is an occasion or a mood that other songs suit too (a party, New Year, night, rain). '
+        'known: "favourites" only if it asks for songs they already know or love ("my favourites", "my top '
+        'songs", "songs I rated 5 stars"), "new" only if it asks for nothing but songs they have not heard '
+        '("songs I have never played"), else null. '
+        'Reply {"from_year": null, "to_year": null, "countries": [], "language": null, "words": [], "strict": true, '
+        '"known": null}.'),
         temperature=0.0)
     reply = reply or {}
     known = {c.casefold(): c for c in countries}
@@ -323,7 +441,9 @@ def read_wish(description: str, countries: Sequence[str]) -> Wish:
         word = ' '.join(str(word).split()) if isinstance(word, str) else ''
         if 3 <= len(word) <= 40 and word.casefold() not in words:
             words.append(word.casefold())
-    return Wish(_year(reply.get('from_year')), _year(reply.get('to_year')), chosen, language, words[:MAX_WORDS])
+    return Wish(_year(reply.get('from_year')), _year(reply.get('to_year')), chosen, language, words[:MAX_WORDS],
+                reply.get('known') if isinstance(reply.get('known'), str) else None,
+                reply.get('strict') is not False)
 
 
 def narrowed(artists: Sequence[Artist], wish: Wish) -> List[Artist]:
@@ -340,16 +460,32 @@ def narrowed(artists: Sequence[Artist], wish: Wish) -> List[Artist]:
     return out
 
 
+def only(artists: Sequence[Artist], keep: Callable[[object], bool]) -> List[Artist]:
+    """The artists with only the songs to keep; those left with none are out."""
+    out = []
+    for artist in artists:
+        kept = Artist(artist.name, artist.genres, artist.countries)
+        kept.years, kept.tracks = artist.years, [t for t in artist.tracks if keep(t)]
+        if kept.tracks:
+            out.append(kept)
+    return out
+
+
+def without_copies(artists: Sequence[Artist]) -> List[Artist]:
+    """Each song once: of a song on several albums, the first listed."""
+    import taste
+    seen: Set[tuple] = set()
+
+    def first(track) -> bool:
+        song = taste.song_key(_artist_of(track), track.title)
+        return not (song in seen or seen.add(song))
+    return only(artists, first)
+
+
 def themed(artists: Sequence[Artist], wish: Wish) -> List[Artist]:
     """The artists with only their songs on the request's theme, the most such
     songs first, at most THEME_SONGS_LISTED songs in all."""
-    out, total = [], 0
-    for artist in artists:
-        on = [t for t in artist.tracks if wish.on_theme(t)]
-        if on:
-            kept = Artist(artist.name, artist.genres, artist.countries)
-            kept.years, kept.tracks = artist.years, on
-            out.append(kept)
+    out, total = only(artists, wish.on_theme), 0
     out.sort(key=lambda a: -len(a.tracks))
     for artist in out:
         artist.tracks = artist.tracks[:max(0, THEME_SONGS_LISTED - total)]
@@ -385,15 +521,31 @@ def ask(system: str, prompt: str, temperature: float = 0.4) -> Optional[dict]:
     except Exception as exc:
         logger.warning(f"AI playlist request failed: {exc}")
         return None
-    match = re.search(r'\{.*\}', text, re.DOTALL)
-    try:
-        reply = json.loads(match.group(0)) if match else None
-    except ValueError:
-        reply = None
-    if not isinstance(reply, dict):
+    reply = _json_in(text)
+    if reply is None:
         logger.info(f"AI playlist reply was not a JSON object: {text[:200]!r}")
         return None
     return reply
+
+
+def _json_in(text: str) -> Optional[dict]:
+    """The JSON object in an answer. One cut off in the middle of a list (an
+    answer that ran into MAX_ANSWER_TOKENS) counts up to its last whole entry."""
+    start = text.find('{')
+    if start < 0:
+        return None
+    text = text[start:]
+    candidates = [text[:text.rfind('}') + 1]]
+    if text.rfind('[') > text.rfind(']') and ',' in text[text.rfind('['):]:
+        candidates.append(text[:text.rfind(',')] + ']}')
+    for candidate in candidates:
+        try:
+            reply = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(reply, dict):
+            return reply
+    return None
 
 
 def _numbers(values, limit: int) -> List[int]:
@@ -414,14 +566,20 @@ SYSTEM = ("You are a DJ who builds playlists from one listener's own music libra
 
 
 def _taste_part(brief: str) -> str:
-    return (f'{brief}\nFit the request first; where it leaves room (a mood, an occasion, an activity), choose '
-            'the kinds of music and the artists this listener likes, and nothing like the playlists they '
-            'deleted.\n\n') if brief else ''
+    return (f'{brief}\nFit the request first: a kind of music that does not suit it stays out, however much they '
+            'like it. Where several kinds suit it, prefer the ones this listener likes, and choose nothing like the '
+            'playlists they deleted.\n\n') if brief else ''
 
 
-def choose_artists(description: str, artists: Sequence[Artist], size: int, brief: str = '') -> List[Artist]:
+def choose_artists(description: str, artists: Sequence[Artist], size: int, brief: str = '',
+                   shares: Optional[Dict[str, float]] = None) -> List[Artist]:
+    """The artists that fit the request: the AI names more than are needed,
+    and the ones the listener likes, or would like, most are taken (`artists`
+    comes in that order). The AI gets the list in no order: from a sorted one a
+    model takes what stands first, whether it fits or not."""
+    listed = random.sample(list(artists), len(artists))
     lines = []
-    for i, a in enumerate(artists, 1):
+    for i, a in enumerate(listed, 1):
         genres = f" — {', '.join(a.genres)}" if a.genres else ''
         countries = f" [{', '.join(a.countries)}]" if a.countries else ''
         lines.append(f"{i}. {a.name}{genres}{countries} ({len(a.tracks)} songs)")
@@ -429,11 +587,32 @@ def choose_artists(description: str, artists: Sequence[Artist], size: int, brief
         f'The listener asked for a playlist of about {size} songs: "{description}"\n\n'
         + _taste_part(brief) +
         f'The artists in the library:\n' + '\n'.join(lines) + '\n\n'
-        f'Choose the artists (at most {MAX_ARTISTS}) whose songs can make this playlist, best first, '
-        'from anywhere in the list (it starts with the ones this listener likes most). '
+        f'Choose the artists (at most {CHOICE * MAX_ARTISTS}) whose songs can make this playlist, from anywhere '
+        'in the list, which is in no order. '
         + RULES + 'If the listener named artists, choose those that are listed. '
         'Reply {"artists": [numbers from the list]}.'))
-    return [artists[n - 1] for n in _numbers((reply or {}).get('artists'), len(artists))][:MAX_ARTISTS]
+    fitting = {id(listed[n - 1]) for n in _numbers((reply or {}).get('artists'), len(listed))}
+    return in_shares([a for a in artists if id(a) in fitting], MAX_ARTISTS, shares or {})
+
+
+def in_shares(artists: Sequence[Artist], places: int, shares: Dict[str, float]) -> List[Artist]:
+    """The first `places` artists, each kind of music the listener likes
+    ({taste group: its share}) getting its share of them: whichever is furthest
+    below it goes next, so the biggest doesn't take a playlist that suits them
+    all. A kind without artists here leaves its places to the others."""
+    import taste
+    queues: Dict[str, List[Artist]] = {}
+    for artist in artists:
+        group = taste.group_of_genres(artist.genres) or ''
+        queues.setdefault(group if group in shares else '', []).append(artist)
+    smallest = min(shares.values(), default=1.0) or 1.0
+    given: Counter = Counter()
+    while sum(given.values()) < min(places, len(artists)):
+        group = min((g for g in queues if given[g] < len(queues[g])),
+                    key=lambda g: (given[g] / (shares.get(g) or smallest), -(shares.get(g) or 0.0)))
+        given[group] += 1
+    taken = {id(a) for group, queue in queues.items() for a in queue[:given[group]]}
+    return [a for a in artists if id(a) in taken]
 
 
 def _song_line(number: int, track, year: Optional[int] = None, genres: Sequence[str] = ()) -> str:
@@ -449,40 +628,81 @@ RULES = ("Respect everything the listener asked: a decade or year (use the years
          "region (the artists' countries are shown in brackets), an occasion. ")
 
 
-def choose_songs(description: str, artists: Sequence[Artist], size: int, brief: str = '') -> List[object]:
+def choose_songs(description: str, artists: Sequence[Artist], places: int, brief: str = '') -> List[object]:
+    """Songs of these artists that fit the request, as the AI says, in its
+    order: CHOICE for every place, for the taste model to choose from."""
     tracks: List[object] = []
     years: Dict[object, int] = {}
     genres: Dict[object, List[str]] = {}
     for artist in artists:
-        listed = artist.tracks[:SONGS_PER_ARTIST_LISTED]
-        tracks.extend(listed)
         years.update(artist.years)
-        genres.update({t.ratingKey: artist.genres for t in listed})
-    if not tracks:
+        genres.update({t.ratingKey: artist.genres for t in artist.tracks})
+    each = max(SONGS_PER_ARTIST_LISTED, SONGS_LISTED // max(1, len(artists)))
+    for artist in artists:
+        tracks.extend(artist.tracks[:each])      # the ones they like, or would like, most
+    if not tracks or places <= 0:
         return []
+    random.shuffle(tracks)
     listing = '\n'.join(_song_line(i, t, years.get(t.ratingKey), genres.get(t.ratingKey, ()))
                          for i, t in enumerate(tracks, 1))
 
-    chosen: List[object] = []
+    fitting: List[object] = []
     for _round in range(2):          # a second round fills a playlist the first left short
-        wanted = size - len(chosen)
+        wanted = CHOICE * places - len(fitting)
         taken = ''
-        if chosen:
-            taken = ('Already in the playlist, do not choose again: '
-                     + ', '.join(str(tracks.index(t) + 1) for t in chosen) + '. ')
+        if fitting:
+            taken = ('Already chosen, do not choose again: '
+                     + ', '.join(str(tracks.index(t) + 1) for t in fitting) + '. ')
         reply = ask(SYSTEM, (
-            f'The listener asked for a playlist of {size} songs: "{description}"\n\n'
+            f'The listener asked for this playlist: "{description}"\n\n'
             + _taste_part(brief) +
             f'The songs of the artists that fit:\n{listing}\n\n'
-            f'Choose {wanted} songs that fit what the listener asked, in the order they should play, '
-            'mixing the artists. ' + RULES + taken +
-            'Leave out songs that do not fit, even if that makes the playlist shorter. '
+            f'Choose {wanted} songs that fit what the listener asked, from anywhere in the list (it is in no '
+            'order), in the order they should play: one to three songs each of as many of the artists as suit it. ' + RULES + taken +
+            'Leave out songs that do not fit, even if that makes the list shorter. '
             'Reply {"songs": [numbers from the list]}.'))
         picked = [tracks[n - 1] for n in _numbers((reply or {}).get('songs'), len(tracks))]
-        chosen = _capped(chosen + [t for t in picked if t not in chosen], size)
-        if len(chosen) >= size or not picked:
+        fitting += [t for t in picked if t not in fitting]
+        if len(best(fitting, places)) >= places or not picked:
             break
-    return chosen[:size]
+    return fitting
+
+
+def best(fitting: Sequence[object], size: int, value: Callable[[object], float] = lambda t: 0.0) -> List[object]:
+    """The `size` songs of most value, in the order given. The artists share
+    the places evenly at first; one gets more (at most a third) only while
+    places are left, unless only one artist fits."""
+    artists = len({_artist_of(t).casefold() for t in fitting})
+    if size <= 0 or not artists:
+        return []
+    most = max(3, size // 3) if artists > 1 else size
+    ranked = sorted(fitting, key=lambda t: -value(t))       # equals keep the AI's order
+    taken, per = [], Counter()
+    for cap in range(min(most, max(1, size // artists)), most + 1):
+        for t in ranked:
+            if len(taken) < size and t not in taken and per[_artist_of(t).casefold()] < cap:
+                per[_artist_of(t).casefold()] += 1
+                taken.append(t)
+    return [t for t in fitting if t in taken]
+
+
+def filled(new: Sequence[object], known: Sequence[object], size: int, new_places: int,
+           value: Callable[[object], float] = lambda t: 0.0) -> List[object]:
+    """The playlist from the songs that fit: the ones of most value the
+    listener never heard in their places, the ones they know spread evenly
+    between them. Either fills the places the other leaves empty."""
+    known_part = best(known, size - new_places, value)
+    new_part = best(new, size - len(known_part), value)
+    if len(new_part) + len(known_part) < size:
+        known_part = best(known, size - len(new_part), value)
+    new_part, known_part = arranged(new_part, size), arranged(known_part, size)
+    total, share = len(new_part) + len(known_part), len(known_part)
+    out: List[object] = []
+    for place in range(total):
+        # a known song each time their share of the places so far calls for one more
+        due = share - len(known_part) < int((place + 0.5) * share / total + 0.5)
+        out.append((known_part if known_part and (due or not new_part) else new_part).pop(0))
+    return out
 
 
 def confirm_theme(description: str, artists: Sequence[Artist]) -> List[object]:
@@ -562,45 +782,75 @@ def save(server, title: str, tracks: Sequence[object]):
     return playlist
 
 
-def choose(section, description: str, size: int, ranking: Optional[Dict[str, float]] = None,
-           listener: str = '') -> Dict[str, object]:
-    """The playlist's songs: {'ok', 'title', 'tracks', 'message'} (the message
-    only when it failed). With `listener`, it is made from their taste."""
+def choose(section, description: str, size: int, listener: Optional[Listener] = None,
+           user: str = '') -> Dict[str, object]:
+    """The playlist's songs: {'ok', 'title', 'tracks', 'new' (how many of them
+    the listener never heard), 'message'} (the message only when it failed).
+    `user` is the one it is for; without, it is for everyone."""
     title = playlist_title(description)
+    failed = lambda message: {'ok': False, 'title': title, 'tracks': [], 'new': 0, 'message': message}
     if not description:
-        return {'ok': False, 'title': title, 'tracks': [], 'message': 'Describe the playlist you want.'}
-    liking, brief = listener_taste(listener) if listener else (None, '')
-    if listener:
+        return failed('Describe the playlist you want.')
+    listener = listener or Listener()
+    if user:
         import ai_playlist_memory
-        artists = catalogue(section, ranking, liking, ai_playlist_memory.dismissed_songs(listener))
+        artists = catalogue(section, None, listener.liking, ai_playlist_memory.dismissed_songs(user),
+                            listener.tracks)
     else:
-        artists = catalogue(section, ranking)
+        artists = catalogue(section, listener.liking)
     if not artists:
-        return {'ok': False, 'title': title, 'tracks': [], 'message': 'The library has no songs to choose from.'}
+        return failed('The library has no songs to choose from.')
     countries = sorted({c for a in artists for c in a.countries})
     wish = read_wish(description, countries)
     pool = narrowed(artists, wish)
     logger.info(f"AI playlist '{title}': filters [{wish.describe() or 'none'}] leave "
                 f"{len(pool)} of {len(artists)} artists")
     if not pool:
-        return {'ok': False, 'title': title, 'tracks': [], 'message': (
-            f"The library has no songs that fit that ({wish.describe()}).")}
+        return failed(f"The library has no songs that fit that ({wish.describe()}).")
+    new_places = wish.new_places(size)
+    unheard = lambda t: not listener.knows(t)
+    pool = without_copies(only(pool, lambda t: listener.knows(t) or not _SPOKEN.search(t.title or '')))
     theme = themed(pool, wish) if wish.words else []
     songs: List[object] = []
     if sum(len(a.tracks) for a in theme) >= MIN_SONGS:
         confirmed = confirm_theme(description, theme)
         logger.info(f"AI playlist '{title}': {sum(len(a.tracks) for a in theme)} song(s) titled on the theme, "
                     f"{len(confirmed)} confirmed")
-        songs = arranged(confirmed, size)
+        songs = filled([t for t in confirmed if unheard(t)], [t for t in confirmed if listener.knows(t)],
+                       size, new_places, listener.value)
+    if len(songs) < (MIN_SONGS if wish.strict else size):
+        # Too few are titled on it, and others suit it too.
+        taken = {t.ratingKey for t in songs}
+        rest = only(pool, lambda t: t.ratingKey not in taken)
+        new_left = max(0, new_places - sum(1 for t in songs if unheard(t)))
+        songs += _by_artist(description, rest, size - len(songs), min(new_left, size - len(songs)), listener, title)
     if len(songs) < MIN_SONGS:
-        chosen_artists = choose_artists(description, pool, size, brief)
-        logger.info(f"AI playlist '{title}': artists {[a.name for a in chosen_artists][:15]}")
-        songs = arranged(choose_songs(description, chosen_artists, size, brief), size) if chosen_artists else []
-    if len(songs) < MIN_SONGS:
-        return {'ok': False, 'title': title, 'tracks': [], 'message': (
-            "The local AI couldn't find enough songs in the library for that. "
-            "Try describing it another way, or name a genre, mood or artist.")}
-    return {'ok': True, 'title': title, 'tracks': songs, 'message': ''}
+        return failed("The local AI couldn't find enough songs in the library for that. "
+                      "Try describing it another way, or name a genre, mood or artist.")
+    return {'ok': True, 'title': title, 'tracks': songs, 'new': sum(1 for t in songs if unheard(t)), 'message': ''}
+
+
+def _by_artist(description: str, pool: Sequence[Artist], size: int, new_places: int, listener: Listener,
+               title: str) -> List[object]:
+    """The songs of the artists the AI finds fitting: the ones the listener
+    never heard for their places, then the ones they know for the rest."""
+    unheard = lambda t: not listener.knows(t)
+    chosen: List[Artist] = []
+    new: List[object] = []
+    offered = only(pool, unheard) if new_places >= size else only(pool, listener.knows) if not new_places else list(pool)
+    for _round in range(2):          # other artists, when the first ones have too few unheard songs
+        names = {a.name for a in chosen}
+        more = choose_artists(description, [a for a in offered if a.name not in names], size, listener.brief,
+                              listener.shares)
+        logger.info(f"AI playlist '{title}': artists {[a.name for a in more]}")
+        chosen += more
+        new += choose_songs(description, only(more, unheard), new_places - len(new), listener.brief)
+        offered = only(pool, unheard)
+        if len(best(new, new_places)) >= new_places or not more:
+            break
+    known = choose_songs(description, only(chosen, listener.knows), size - min(len(new), new_places),
+                         listener.brief) if new_places < size else []
+    return filled(new, known, size, new_places, listener.value)
 
 
 def _size(size: Optional[int]) -> int:
@@ -611,22 +861,33 @@ def _short(found: int, size: int) -> str:
     return f" The local AI found {found} that fit, not {size}." if found < size else ''
 
 
-def make(server, section, description: str, size: Optional[int] = None, user: str = '') -> Dict[str, object]:
+def _new_part(songs: int, new: int, who: str) -> str:
+    """How much of the playlist is new to them, for the reply."""
+    if not new:
+        return ''
+    return f" {'All' if new == songs else new} of them {who} heard yet, chosen by what the taste model predicts."
+
+
+def make(server, section, description: str, size: Optional[int] = None, user: str = '', admin_server=None,
+         is_admin: bool = False) -> Dict[str, object]:
     """Build the playlist from the asker's taste (`user`, their Plex name) and
     save it on their account. Returns {'ok', 'title', 'songs': [(artist,
-    title)], 'message'}; nothing is saved when the AI found too little."""
+    title)], 'message'}; nothing is saved when the AI found too little.
+    `admin_server`, the admin's connection, reads their play history."""
     import ai_playlist_memory
     size, description = _size(size), ' '.join((description or '').split())
-    picked = choose(section, description, size, listener=user)
+    listener = listener_of(user, server, section, admin_server, is_admin) if user else None
+    picked = choose(section, description, size, listener, user)
     if not picked['ok']:
         return {'ok': False, 'title': picked['title'], 'songs': [], 'message': picked['message']}
     songs, title = picked['tracks'], picked['title']
     save(server, title, songs)
     if user:
         ai_playlist_memory.remember(user, title, description, songs)
-    logger.info(f"AI playlist '{title}': {len(songs)} song(s) saved")
+    logger.info(f"AI playlist '{title}': {len(songs)} song(s) saved, {picked['new']} of them never heard")
     return {'ok': True, 'title': title, 'songs': [(_artist_of(t), t.title) for t in songs],
-            'message': f"Made **{title}** with {len(songs)} songs from the library.{_short(len(songs), size)} "
+            'message': f"Made **{title}** with {len(songs)} songs from the library."
+                       f"{_new_part(len(songs), picked['new'], 'you have not')}{_short(len(songs), size)} "
                        "It's in your Plex and Plexamp playlists."}
 
 
@@ -652,13 +913,19 @@ def own_copy(server, tracks: Sequence[object]) -> List[object]:
 
 
 def make_for_everyone(listeners: Dict[str, object], section, description: str,
-                      size: Optional[int] = None) -> Dict[str, object]:
+                      size: Optional[int] = None, admin_server=None, admin_user: str = '') -> Dict[str, object]:
     """The playlist for everyone ({Plex user: their own connection, None when
-    it can't be had}): chosen once, from what all of them like most, and saved
-    on each one's account without the songs they rated 1★."""
+    it can't be had}): chosen once, from the taste of all of them, and saved
+    on each one's account without the songs they rated 1★. `admin_server`, the
+    connection of `admin_user`, reads their play histories."""
     import ai_playlist_memory
     size, description = _size(size), ' '.join((description or '').split())
-    picked = choose(section, description, size, ranking=everyones_liking())
+    everyone: List[Listener] = []
+    if admin_server is not None:
+        near = _neighbours(admin_server)
+        everyone = [one for one in (listener_of(user, server, section, admin_server, user == admin_user, near)
+                                    for user, server in listeners.items() if server is not None) if one.heard]
+    picked = choose(section, description, size, together(everyone) if everyone else Listener(everyones_liking()))
     if not picked['ok']:
         return {'ok': False, 'title': picked['title'], 'songs': [], 'message': picked['message']}
     songs, title = picked['tracks'], picked['title']

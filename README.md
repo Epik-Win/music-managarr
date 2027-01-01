@@ -77,8 +77,10 @@ follows from that:
   every time, or 1★ or 2★ but heard through), gets a playlist of them that
   suggests re-rating them. See [docs/taste.md](docs/taste.md#are-you-sure).
 - **AI playlists.** `/ai_playlist` in Discord: describe a playlist in your
-  own words and the local AI fills it from the library's own songs, on your
-  Plex account (so it shows in Plexamp). See
+  own words and the local AI fills it from the library's own songs: mostly
+  ones you have never heard, chosen by what the taste model predicts you will
+  like, with a few you love between them. It is on your Plex account, so it
+  shows in Plexamp. See
   [docs/discord.md](docs/discord.md#ai-playlists).
 - **A library that cleans itself.** Songs MusicAI picks on its own start on
   probation, judged only on what listeners did with them: plays, skips and
@@ -136,7 +138,7 @@ follows from that:
 | Library review | `library_review.py` | After a night's cycles: graduation, end of probation, disk space. |
 | Discord bot | `discord_bot.py` | Requests, slash commands, the cycle-status message, admin notices. |
 | Listening tracker | `listening.py` | How much of each song every listener hears, from Plex's sessions (`listening.db`). |
-| AI playlists | `ai_playlist.py` | `/ai_playlist`: filters read by the AI, then artists and songs chosen by number from the library's lists. |
+| AI playlists | `ai_playlist.py` | `/ai_playlist`: filters read by the AI, then artists and songs chosen by number from the library's lists; the taste model picks among those that fit, mostly songs the listener has never heard. |
 | Metadata daemon | `fix_metadata_daemon.py` | Daily: the admin's Delete playlist, Fix Metadata playlists, library repair, Manual Fix, album reconcile, Picked for You, Explore Different Taste, lyrics files; moved songs back in their playlists. |
 | One-star watcher | `one_star_watcher.py` | While switched on, deletes songs the admin rates exactly one star. |
 | ARL page | `arl_server.py` | Renews the Deezer login; listens only while it has expired. The local AI can renew it first (`arl_auto.py`, off by default). |

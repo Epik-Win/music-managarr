@@ -79,6 +79,9 @@ UNHEARD_ARTIST = 0.6              # an artist whose songs here the user hasn't p
 PICK_GRACE_DAYS = 14              # a pick is judged once the user has had this long to hear it
 FOR_YOU_SIZE = max(5, int(_env_float('FOR_YOU_SIZE', 50)))
 FOR_YOU_PER_ARTIST = 3
+PREDICT_START = 3                 # songs' worth of the user's average an artist's or album's own starts from
+PREDICT_DISTANCE = 0.5            # sonic distance up to which a song says something of another
+PREDICT_NEIGHBOURS = 60
 DISLIKED_RATING, LIKED_RATING = 2, 6           # Plex ratings: 1★ and 3★
 UNPLAYED_ARTIST_SONGS, UNPLAYED_ARTIST_DAYS = 5, 30
 
@@ -1332,9 +1335,61 @@ def picked_for_you(p: Profile, neighbours: Callable[[str], List[Tuple[str, float
     return chosen
 
 
-def song_neighbours(server, limit: int = 40) -> Callable[[str], List[Tuple[str, float]]]:
+class Predictions:
+    """How much a user would like the songs of the library they have never
+    heard, learnt from the ones they have: what they came to like on average
+    of the same artist's songs, of the same album's, and of the songs that
+    sound most like it (`neighbours(key)` → [(Plex key, distance)]).
+
+    Averages, not sums: an artist played a lot, half of it skipped, promises
+    less than one with a few songs, all loved. Each average starts from the
+    user's overall one, so a single song says little, and an artist they have
+    never heard stands between the ones they love and the ones they skip."""
+
+    def __init__(self, p: Profile, neighbours: Optional[Callable[[str], List[Tuple[str, float]]]] = None):
+        self.p, self.neighbours = p, neighbours
+        self.judged = {k: p.lasting.get(k, 0.0) for k in p.heard if k in p.by_key}
+        self.average = sum(self.judged.values()) / len(self.judged) if self.judged else 0.0
+        self._artists = self._sums(lambda song: artist_key(song.artist))
+        self._albums = self._sums(lambda song: song.album_ref)
+
+    def _sums(self, name: Callable[[Song], str]) -> Dict[str, Tuple[float, int]]:
+        sums: Dict[str, Tuple[float, int]] = {}
+        for key, value in self.judged.items():
+            of = name(self.p.by_key[key])
+            if of:
+                total, count = sums.get(of, (0.0, 0))
+                sums[of] = (total + value, count + 1)
+        return sums
+
+    def _leaning(self, total: float, count: float, start: float) -> float:
+        return (total + start * self.average) / (count + start)
+
+    def by_names(self, key: str) -> float:
+        """The prediction from the artist and the album alone, -1 … 1: no
+        question to Plex, so for a whole library."""
+        song = self.p.by_key[key]
+        return (self._leaning(*self._artists.get(artist_key(song.artist), (0.0, 0)), PREDICT_START)
+                + self._leaning(*self._albums.get(song.album_ref, (0.0, 0)), PREDICT_START)) / 2
+
+    def of(self, key: str) -> float:
+        """The full prediction, with the songs that sound like it, -1 … 1."""
+        total = weight = 0.0
+        for other, distance in (self.neighbours(key) if self.neighbours else None) or []:
+            if other in self.judged and other != key:
+                closeness = max(0.0, 1 - distance / PREDICT_DISTANCE)
+                total, weight = total + closeness * self.judged[other], weight + closeness
+        return (2 * self.by_names(key) + self._leaning(total, weight, 1.0)) / 3
+
+    def all(self) -> Dict[str, float]:
+        """{Plex key: by_names()} of every song they have never heard."""
+        return {key: round(self.by_names(key), 4) for key in self.p.by_key if key not in self.p.heard}
+
+
+def song_neighbours(server, limit: int = 40,
+                    max_distance: float = SONIC_DISTANCE) -> Callable[[str], List[Tuple[str, float]]]:
     def near(key: str) -> List[Tuple[str, float]]:
-        return [(k, d) for kind, _t, k, d in nearest(server, key, limit, SONIC_DISTANCE) if kind == 'track']
+        return [(k, d) for kind, _t, k, d in nearest(server, key, limit, max_distance) if kind == 'track']
     return near
 
 

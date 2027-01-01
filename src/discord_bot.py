@@ -3859,12 +3859,16 @@ async def ai_playlist_command(interaction: discord.Interaction, description: str
         section = find_music_section(server) if server is not None else None
         if section is None:
             return {'ok': False, 'songs': [], 'message': "I couldn't reach your Plex library; please try again later."}
+        admin = next(iter(DISCORD_TO_PLEX_MAPPING.values()), '')
+        admin_server = server if plex_user == admin else requester_server(plex_url, admin)     # reads the play history
         if not everyone:
-            return ai_playlist.make(server, section, description, songs, user=plex_user)
+            return ai_playlist.make(server, section, description, songs, user=plex_user, admin_server=admin_server,
+                                    is_admin=plex_user == admin)
         listeners = {}
         for user in dict.fromkeys(DISCORD_TO_PLEX_MAPPING.values()):
             listeners[user] = server if user == plex_user else requester_server(plex_url, user)
-        return ai_playlist.make_for_everyone(listeners, section, description, songs)
+        return ai_playlist.make_for_everyone(listeners, section, description, songs, admin_server=admin_server,
+                                             admin_user=admin)
 
     try:
         result = await asyncio.to_thread(build)

@@ -82,7 +82,7 @@ def test_a_listener_s_playlist_starts_from_their_taste_without_what_they_dislike
     artists = ai_playlist.catalogue(section, None, liking, mem.dismissed_songs('ann'))
     assert [(a.name, [t.ratingKey for t in a.tracks]) for a in artists] == [
         ('Sora Vale', [3, 4]), ('Ilo Marsh', [2]), ('Nuri Teal', [5])]           # 5 rated 4★: stays all the same
-    assert 'Rock & pop 60% (Sora Vale)' in brief and '"rainy day" (Nuri Teal)' in brief
+    assert 'Rock & pop 60%' in brief and '"rainy day" (Nuri Teal)' in brief
 
 
 def test_the_ai_is_told_and_the_playlist_is_remembered(data, monkeypatch):

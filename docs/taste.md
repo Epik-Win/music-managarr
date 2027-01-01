@@ -197,6 +197,24 @@ song downloaded today can be picked from tomorrow on.
 Sonic analysis needs Plex Pass and the library's "sonic analysis" setting.
 Without it, Picked for You stays empty and the downloads work as above.
 
+## Predicting songs you haven't heard
+
+An AI playlist ([discord.md](discord.md#ai-playlists)) is mostly songs the
+listener has never heard, so each of those needs a judgment too
+(`taste.Predictions`). It is the average of three, all learnt from the songs
+they have heard, by the one judgment every other part uses:
+
+- how much they came to like the other songs of the **artist**;
+- how much they came to like the other songs of the **album**;
+- how much they like the songs that **sound** most like it (Plex's sonic
+  analysis, the closest counting most).
+
+They are averages, not sums: an artist played a lot, half of it skipped,
+promises less than one with a few songs, all loved. Each starts from the
+listener's own overall average, so one song alone says little, and an artist
+they have never heard stands between the ones they love and the ones they
+skip. Nothing is stored: a playlist is made from the taste of that moment.
+
 ## Explore Different Taste
 
 Every other pick follows what a listener already loves, so a kind of music

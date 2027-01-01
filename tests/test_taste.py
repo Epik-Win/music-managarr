@@ -220,6 +220,40 @@ class TestPickedForYou:
         assert picked == ['10', '11', '12']                 # but the songs here get heard
 
 
+class TestPredictions:
+    @staticmethod
+    def _model(songs, near=None, albums=()):
+        for one in songs:
+            one.album_ref = dict(albums).get(one.key, '')
+        return taste.Predictions(taste.build('u', songs, now=NOW), lambda key: (near or {}).get(key, []))
+
+    def test_an_artist_whose_songs_they_like_promises_more_than_one_they_play_and_skip(self):
+        songs = [song(i, 'Liwu', f'loved {i}', rating=10) for i in range(3)]
+        songs += [song(20 + i, 'Jiyo', f'loved {i}', rating=10) for i in range(4)]
+        songs += [song(30 + i, 'Jiyo', f'hated {i}', rating=2) for i in range(4)]
+        songs += [song(50, 'Liwu', 'unheard'), song(51, 'Jiyo', 'unheard'), song(52, 'New', 'unheard')]
+        out = self._model(songs).all()
+        assert set(out) == {'50', '51', '52'}                              # only what they never heard
+        assert out['50'] > out['52'] > out['51']                           # a new artist stands between
+
+    def test_the_album_counts_besides_the_artist(self):
+        songs = [song(1, 'Liwu', 'a', rating=10), song(2, 'Liwu', 'b', rating=2),
+                 song(10, 'Liwu', 'on the good album'), song(11, 'Liwu', 'on the bad album')]
+        out = self._model(songs, albums=(('1', 'x'), ('10', 'x'), ('2', 'y'), ('11', 'y'))).all()
+        assert out['10'] > out['11']
+
+    def test_sounding_like_loved_songs_counts_for_and_like_disliked_ones_against(self):
+        songs = [song(1, 'Liwu', 'loved', rating=10), song(2, 'Jiyo', 'hated', rating=2),
+                 song(10, 'New', 'x'), song(11, 'New', 'y'), song(12, 'New', 'z')]
+        model = self._model(songs, {'10': [('1', 0.05), ('11', 0.01)], '11': [('2', 0.05)]})
+        assert model.of('10') > model.of('12') > model.of('11')
+        assert all(-1 <= model.of(k) <= 1 for k in ('10', '11', '12'))
+
+    def test_nothing_heard_yet_predicts_nothing(self):
+        model = self._model([song(1, 'Liwu', 'x')])
+        assert model.all() == {'1': 0.0} and model.of('1') == 0.0
+
+
 class _Playlist:
     playlistType, smart = 'audio', False
 

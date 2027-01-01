@@ -166,7 +166,7 @@ bot says so privately.
 |---|---|
 | `/request link:<url>` | Request a song, album or playlist (handled in your thread). |
 | `/library_status` | How many songs the library has, how many are on probation and soon to go, and your recent requests. |
-| `/ai_playlist description:<words> [songs]` | A playlist made from your description ("calm piano for studying", "2000s hip hop road trip", "Christmas"), so it shows in Plex and Plexamp. **In your own thread** it is yours alone; **in the requests channel**, where everyone sees it, it is made for everyone: chosen from what all the users like most, saved on every user's account and posted in the channel, where only you or the admin can delete it (from the channel and everyone's Plex). Only songs the library has, and no copy holds songs its owner rated 1★; asking again with the same words replaces it. See [AI playlists](#ai-playlists). |
+| `/ai_playlist description:<words> [songs]` | A playlist made from your description ("calm piano for studying", "2000s hip hop road trip", "Christmas"), so it shows in Plex and Plexamp. **In your own thread** it is yours alone; **in the requests channel**, where everyone sees it, it is made for everyone: chosen from the taste of all the users, saved on every user's account and posted in the channel, where only you or the admin can delete it (from the channel and everyone's Plex). Only songs the library has, and no copy holds songs its owner rated 1★; asking again with the same words replaces it. See [AI playlists](#ai-playlists). |
 | `/pins` | The albums, artists and playlists you pinned in Plexamp and how far each one is; the first time, a link to allow MusicAI to read your pins. See [pins.md](pins.md). |
 | `/follow_playlist link:<Spotify playlist>` | Follow a public Spotify playlist: every song in it is downloaded, also the ones added later, and counts as a song you like (as if rated 4★). No Plex playlist is made. Used in the requests channel, it goes to your private thread. See [Followed playlists](#followed-playlists). |
 | `/unfollow_playlist playlist:<one you follow>` | Stop following a playlist (it suggests yours as you type); the songs it brought stay. |
@@ -193,13 +193,28 @@ library, never from its own memory of songs:
    also gives the words its songs and albums are titled with. Every song of
    the library whose title or album has one is offered, and the AI says which
    really are for the playlist (a rap song that mentions Santa is not a
-   Christmas song): one yes or no each, which a model answers steadily. Step
-   2 and 3 are only taken when too few songs come out of this.
+   Christmas song): one yes or no each, which a model answers steadily. Steps
+   2 and 3 then only fill up a playlist for an occasion other songs suit too (a party,
+   New Year); a Christmas playlist stays as short as the library's Christmas
+   songs make it.
 2. From what is left it chooses the artists, by number, from a list with their
-   genres and countries, the ones the asker plays most first.
-3. It chooses the songs, by number, from those artists' song lists (with their
-   albums' years and the artists' genres); a short first answer gets one more
-   round.
+   genres and countries, in no order: from a sorted one a model takes what
+   stands first. It names twice as many as are needed, and the ones the asker
+   likes, or would like, most are taken, each kind of music they like
+   ([taste groups](taste.md#taste-groups)) getting its share.
+3. It says which songs fit, by number, from those artists' song lists (with
+   their albums' years and the artists' genres): first from the songs the
+   asker has never heard, then from the ones they know. It names twice as many
+   as are needed. Other artists are tried when the first have too few unheard
+   songs.
+
+**Most of a playlist is new to you.** Eight songs in ten
+(`AI_PLAYLIST_NEW_SHARE`) are ones the asker has never heard, the rest ones
+they like, spread between them. Of the songs that fit, they get the ones the
+taste model predicts they will like most
+([taste.md](taste.md#predicting-songs-you-havent-heard)). Words such as "my
+favourites" or "only songs I've never played" give just those. Where the
+library has too few unheard songs that fit, known ones fill in.
 
 The code puts the songs in playing order: one artist takes at most a third of
 a mixed playlist, and the artists take turns, each once a round, so a few big
@@ -212,11 +227,12 @@ says how many it found; when none do, nothing is made. The title is
 `AI_PLAYLIST_PREFIX` and the description.
 
 Where it is asked decides whose it is. In the asker's own requests thread
-(or anywhere else) the lists follow what the asker plays and rates, and the
-playlist goes on their account. In the requests channel itself it is for
-everyone: the lists follow what all the users like (the sum of the judgments
-their cycles stored, [taste.md](taste.md)), and the playlist goes on every
-user's account, each copy without the songs its owner rated 1★.
+(or anywhere else) it is made from the asker's taste, and goes on their
+account. In the requests channel itself it is for everyone: it is made from
+what all the users like, or would like, added up ([taste.md](taste.md)), a
+song counts as heard when at least half of them have heard it, and the
+playlist goes on every user's account, each copy without the songs its owner
+rated 1★.
 
 A playlist made for everyone is **posted in the channel** for everyone to
 see, with its songs, and it stays (`ai_playlist_posts.py`, recorded in
@@ -235,17 +251,19 @@ only to the asker.
 | `AI_PLAYLIST_API_KEY` | `LOCAL_AI_API_KEY` | Key for these requests. Their lists are long (about 20,000 tokens for 1,200 artists), so the model needs a large context; with LiteLLM, a key of its own lets a hook send them to a large model. |
 | `AI_PLAYLIST_MODEL` | `LOCAL_AI_MODEL` | Model to ask. |
 | `AI_PLAYLIST_SONGS` / `AI_PLAYLIST_MAX_SONGS` | `25` / `50` | Songs when none are asked for / at most. |
-| `AI_PLAYLIST_ARTISTS` | `12` | Most artists the songs are chosen from. |
-| `AI_PLAYLIST_ARTIST_SONGS` | `60` | Songs listed per chosen artist. |
+| `AI_PLAYLIST_NEW_SHARE` | `0.8` | Share of a playlist for songs the listener has never heard (0 to 1). |
+| `AI_PLAYLIST_ARTISTS` | `20` | Most artists the songs are chosen from. |
+| `AI_PLAYLIST_ARTIST_SONGS` | `12` | Songs listed per chosen artist, those the asker would like most; more when few artists fit. |
 | `AI_PLAYLIST_PREFIX` | `AI: ` | Start of the playlists' titles. |
 | `AI_PLAYLIST_TIMEOUT` | `300` | Seconds one AI answer may take. |
 | `AI_PLAYLIST_MAX_TOKENS` | `1000` | Longest answer asked for. |
 | `AI_PLAYLIST_THEME_SONGS` | `400` | Most songs a theme offers the AI. |
 
 **Your taste, and the playlists you delete.** A playlist asked for in your own
-thread is made from your taste: the songs you like come first, the ones you
+thread is made from your taste as it is at that moment: the songs the model
+predicts you will like most come first, the ones you
 rated low, keep skipping or had in an AI playlist you deleted are left out, and
-the AI is told the kinds of music and the artists you like, and the AI
+the AI is told the kinds of music you like, and the AI
 playlists you deleted. Deleting an AI playlist in Plex says it didn't suit you:
 once a day MusicAI notices (`ai_playlist_memory.py`), and its songs count
 against your taste for every pick after it (unless you rated one 3★ or more or
